@@ -19,7 +19,7 @@ echo.
 
 :: ── 2. Verificar base de datos ────────────────────────────────────
 echo  [2/4] Verificando base de datos PostgreSQL...
-python -c "import psycopg2; conn = psycopg2.connect(dbname='ss_gestion', user='postgres', password='1234', host='localhost', port='5432'); conn.close()" 2>nul
+python -c "import psycopg2; conn = psycopg2.connect(dbname='inted', user='postgres', password='1234', host='localhost', port='5432'); conn.close()" 2>nul
 if %errorlevel% neq 0 (
     echo.
     echo  =============================================
@@ -30,7 +30,7 @@ if %errorlevel% neq 0 (
     pause
     exit /b 1
 )
-echo        Conectado a ss_gestion
+echo        Conectado a inted
 echo.
 
 :: ── 3. Migraciones + archivos estaticos ───────────────────────────

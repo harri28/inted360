@@ -35,6 +35,11 @@ REGIMEN_PENSION_CHOICES = [
 
 class Migration(migrations.Migration):
 
+    # Sin transacción atómica: wipe_trabajadores borra filas y, en PostgreSQL,
+    # un ALTER TABLE en la misma transacción falla por "pending trigger events"
+    # de las FKs. Al no ser atómica, el DELETE se confirma antes de los ALTER.
+    atomic = False
+
     dependencies = [
         ('maquinaria', '0010_trabajador_documentotrabajador'),
     ]
