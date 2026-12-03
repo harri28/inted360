@@ -12,50 +12,63 @@
 
 <!-- Filtros de tipo -->
 <div class="d-flex align-items-center gap-2 flex-wrap mb-3 mt-3">
-  <a href="{% url 'presupuesto:insumos' presupuesto.pk %}"
+  <a href="{% url 'presupuesto:insumos' presupuesto.pk %}{% if q %}?q={{ q }}{% endif %}"
      class="req-chip{% if not tipo_sel %} active{% endif %}"
      style="border-radius:6px;border:1px solid #dee2e6;text-decoration:none">
     Todos
     <span class="ms-1" style="font-size:.75rem;opacity:.75">({{ insumos_total }})</span>
   </a>
-  <a href="?tipo=MANO_OBRA"
+  <a href="?tipo=MANO_OBRA{% if q %}&q={{ q }}{% endif %}"
      class="req-chip{% if tipo_sel == 'MANO_OBRA' %} active{% endif %}"
      style="border-radius:6px;border:1px solid #dee2e6;text-decoration:none">
     <i class="bi bi-person-arms-up me-1"></i>Mano de Obra
     <span class="ms-1" style="font-size:.75rem;opacity:.75">({{ totales.mano_obra.count }})</span>
   </a>
-  <a href="?tipo=MATERIAL"
+  <a href="?tipo=MATERIAL{% if q %}&q={{ q }}{% endif %}"
      class="req-chip{% if tipo_sel == 'MATERIAL' %} active{% endif %}"
      style="border-radius:6px;border:1px solid #dee2e6;text-decoration:none">
     <i class="bi bi-box-seam me-1"></i>Materiales
     <span class="ms-1" style="font-size:.75rem;opacity:.75">({{ totales.materiales.count }})</span>
   </a>
-  <a href="?tipo=EQUIPO"
+  <a href="?tipo=EQUIPO{% if q %}&q={{ q }}{% endif %}"
      class="req-chip{% if tipo_sel == 'EQUIPO' %} active{% endif %}"
      style="border-radius:6px;border:1px solid #dee2e6;text-decoration:none">
     <i class="bi bi-gear me-1"></i>Equipos
     <span class="ms-1" style="font-size:.75rem;opacity:.75">({{ totales.equipos.count }})</span>
   </a>
-  <a href="?tipo=SUBCONTRATO"
+  <a href="?tipo=SUBCONTRATO{% if q %}&q={{ q }}{% endif %}"
      class="req-chip{% if tipo_sel == 'SUBCONTRATO' %} active{% endif %}"
      style="border-radius:6px;border:1px solid #dee2e6;text-decoration:none">
     <i class="bi bi-building me-1"></i>Subcontratos
     <span class="ms-1" style="font-size:.75rem;opacity:.75">({{ totales.subcontratos.count }})</span>
   </a>
-  <span class="ms-auto text-muted" style="font-size:.78rem">{{ insumos.count }} insumos</span>
+  <span class="ms-auto text-muted" style="font-size:.78rem">{{ page_obj.paginator.count }} insumos</span>
 </div>
 
-<!-- Buscador -->
-<div class="mb-3">
-  <div class="input-group" style="max-width:380px">
+<!-- Buscador (server-side) + Modificar -->
+<div class="d-flex align-items-center gap-2 flex-wrap mb-3">
+  <form method="get" class="input-group" style="max-width:380px">
+    {% if tipo_sel %}<input type="hidden" name="tipo" value="{{ tipo_sel }}">{% endif %}
     <span class="input-group-text" style="background:transparent">
       <i class="bi bi-search" style="font-size:.85rem;color:#6b7280"></i>
     </span>
-    <input type="text" id="buscador-insumos" class="form-control"
+    <input type="text" name="q" value="{{ q|default:'' }}" class="form-control"
            placeholder="Buscar por descripción, código o unidad…"
            autocomplete="off" style="font-size:.85rem">
-  </div>
+    {% if q %}
+    <a href="?{% if tipo_sel %}tipo={{ tipo_sel }}{% endif %}" class="btn btn-outline-secondary btn-sm"
+       title="Limpiar búsqueda" style="font-size:.8rem">×</a>
+    {% endif %}
+  </form>
+  {% if permisos.puede_editar_presupuesto or permisos.puede_ver_logistica %}
+  <button type="button" class="btn" id="btn-modificar"
+          style="background:#f97316;color:#fff;border:none;font-weight:600;font-size:.85rem">
+    <i class="bi bi-pencil-square me-1"></i>Modificar
+  </button>
+  {% endif %}
 </div>
+
+{% include 'presupuesto/_paginacion_insumos.html' with where='top' %}
 
 <!-- Tabla -->
 <div class="card">
@@ -69,14 +82,21 @@
           <th>Unidad</th>
           <th class="text-end">Cantidad</th>
           <th class="text-end">Costo Unit.</th>
-          <th class="text-end">Total (S/.)</th>
+          <th class="text-end">Total (S/)</th>
         </tr>
       </thead>
       <tbody>
         {% for ins in insumos %}
-        <tr>
+        <tr class="ins-row" data-insumo-id="{{ ins.pk }}"
+            {% if ins.n_ampliaciones %}style="background:#fff7ed;cursor:pointer" title="Cantidad modificada: {{ ins.cantidad_total|floatformat:4 }} original + {{ ins.ampliado|floatformat:4 }} agregadas"
+            {% else %}style="cursor:pointer" title="Ver historial de ampliaciones"{% endif %}>
           <td><code>{{ ins.codigo }}</code></td>
-          <td>{{ ins.descripcion }}</td>
+          <td>
+            {{ ins.descripcion }}
+            {% if ins.n_ampliaciones %}
+            <i class="bi bi-pencil-fill ms-1" style="color:#f97316;font-size:.72rem" title="Modificado"></i>
+            {% endif %}
+          </td>
           <td>
             <span class="badge
               {% if ins.tipo == 'MATERIAL' %}bg-primary
@@ -87,9 +107,23 @@
             </span>
           </td>
           <td>{{ ins.unidad }}</td>
-          <td class="text-end">{{ ins.cantidad|floatformat:4 }}</td>
-          <td class="text-end">{{ ins.costo_unitario|floatformat:2 }}</td>
-          <td class="text-end fw-semibold">{{ ins.total|floatformat:2 }}</td>
+          <td class="text-end">
+            {% if ins.n_ampliaciones %}
+              <span class="fw-semibold" style="color:#c2410c">
+                {{ ins.cantidad_total|add:ins.ampliado|floatformat:4 }}
+              </span>
+              <div style="font-size:.7rem;color:#9a3412">
+                {{ ins.cantidad_total|floatformat:4 }} + {{ ins.ampliado|floatformat:4 }}
+              </div>
+            {% else %}
+              {{ ins.cantidad_total|floatformat:4 }}
+            {% endif %}
+          </td>
+          <td class="text-end">{{ ins.costo_unitario|miles }}</td>
+          <td class="text-end fw-semibold">
+            {% widthratio ins.cantidad_total|add:ins.ampliado 1 ins.costo_unitario as total_ef_raw %}
+            {{ total_ef_raw|miles }}
+          </td>
         </tr>
         {% empty %}
         <tr><td colspan="7">
@@ -100,21 +134,536 @@
         </td></tr>
         {% endfor %}
       </tbody>
+      {% if insumos %}
+      <tfoot>
+        <tr style="background:#f8fafc;border-top:2px solid #e5e7eb">
+          <th colspan="6" class="text-end"
+              style="font-size:.8rem;text-transform:uppercase;letter-spacing:.05em;color:#374151;padding:.55rem .75rem">
+            Total {% if tipo_sel %}({{ tipo_sel }}){% endif %}
+          </th>
+          <th class="text-end"
+              style="font-size:.95rem;font-weight:800;color:#1d4ed8;padding:.55rem .75rem;white-space:nowrap">
+            S/ {{ total_sum|miles }}
+          </th>
+        </tr>
+      </tfoot>
+      {% endif %}
     </table>
   </div>
 </div>
+
+{% include 'presupuesto/_paginacion_insumos.html' with where='bottom' %}
+
+<!-- Modal Modificar -->
+{% if permisos.puede_editar_presupuesto or permisos.puede_ver_logistica %}
+<div class="modal fade" id="modal-modificar" tabindex="-1" aria-hidden="true">
+  <div class="modal-dialog modal-lg">
+    <div class="modal-content">
+      <div class="modal-header py-2" style="background:#fff7ed;border-bottom:1px solid #fed7aa">
+        <h6 class="modal-title" style="font-size:.95rem;color:#9a3412">
+          <i class="bi bi-pencil-square me-1" style="color:#f97316"></i>Modificar cantidad de insumo
+        </h6>
+        <button type="button" class="btn-close btn-sm" data-bs-dismiss="modal"></button>
+      </div>
+      <div class="modal-body">
+
+        <!-- Paso 1: buscador -->
+        <div class="mb-3">
+          <label class="form-label fw-semibold" style="font-size:.78rem">Insumo a modificar</label>
+          <div style="position:relative">
+            <input type="text" id="mod-buscar" class="form-control form-control-sm"
+                   placeholder="Buscar por código o descripción..." autocomplete="off">
+            <div id="mod-drop" style="display:none;position:absolute;left:0;right:0;top:100%;background:#fff;border:1px solid #dee2e6;border-radius:4px;max-height:200px;overflow-y:auto;z-index:1051;box-shadow:0 4px 12px rgba(0,0,0,.15)"></div>
+          </div>
+        </div>
+
+        <!-- Paso 2: info del insumo seleccionado -->
+        <div id="mod-insumo-detalle" style="display:none">
+          <div class="card mb-3" style="background:#fff7ed;border:1px solid #fed7aa">
+            <div class="card-body py-2 px-3">
+              <div class="d-flex justify-content-between align-items-start">
+                <div style="flex:1;min-width:0">
+                  <div style="font-size:.7rem;color:#9a3412;text-transform:uppercase;letter-spacing:.05em;font-weight:700">Insumo seleccionado</div>
+                  <div class="fw-semibold mt-1" style="font-size:.9rem">
+                    <code id="mod-ins-codigo" style="color:#d97706;background:#fff;padding:.1rem .35rem;border-radius:3px;margin-right:.35rem"></code>
+                    <span id="mod-ins-desc"></span>
+                  </div>
+                </div>
+                <div class="text-end" style="flex-shrink:0;margin-left:1rem">
+                  <div style="font-size:.7rem;color:#9a3412;text-transform:uppercase;letter-spacing:.05em;font-weight:700">Cantidad actual</div>
+                  <div class="fw-bold" style="font-size:1rem;color:#c2410c" id="mod-ins-total">—</div>
+                  <div class="small text-muted" id="mod-ins-desglose"></div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Tabs: Agregar cantidad / Cambiar nombre -->
+          <ul class="nav nav-pills nav-pills-sm mb-3" id="mod-tabs" role="tablist" style="gap:.4rem">
+            <li class="nav-item" role="presentation">
+              <button class="nav-link active py-1 px-3" id="tab-cant" data-bs-toggle="pill" data-bs-target="#pane-cant"
+                      type="button" role="tab" style="font-size:.8rem;border-radius:6px">
+                <i class="bi bi-plus-circle me-1"></i>Agregar cantidad
+              </button>
+            </li>
+            <li class="nav-item" role="presentation">
+              <button class="nav-link py-1 px-3" id="tab-nom" data-bs-toggle="pill" data-bs-target="#pane-nom"
+                      type="button" role="tab" style="font-size:.8rem;border-radius:6px">
+                <i class="bi bi-pencil me-1"></i>Cambiar nombre
+              </button>
+            </li>
+          </ul>
+
+          <div class="tab-content">
+
+            <!-- Pane: cantidad -->
+            <div class="tab-pane fade show active" id="pane-cant" role="tabpanel">
+              <div class="row g-2 mb-3 align-items-end">
+                <div class="col">
+                  <label class="form-label fw-semibold mb-1" style="font-size:.78rem;text-transform:uppercase;letter-spacing:.03em">
+                    Cantidad a agregar <span class="text-danger">*</span>
+                  </label>
+                  <input type="number" id="mod-cantidad" class="form-control form-control-sm"
+                         step="0.0001" min="0.0001" placeholder="0.00">
+                </div>
+                <div class="col">
+                  <label class="form-label fw-semibold mb-1" style="font-size:.78rem;text-transform:uppercase;letter-spacing:.03em">Tipo</label>
+                  <input type="text" id="mod-ro-tipo" class="form-control form-control-sm text-center" readonly
+                         style="background:#f8f9fa;color:#374151;font-weight:600">
+                </div>
+                <div class="col">
+                  <label class="form-label fw-semibold mb-1" style="font-size:.78rem;text-transform:uppercase;letter-spacing:.03em">Unidad</label>
+                  <input type="text" id="mod-ro-unidad" class="form-control form-control-sm text-center" readonly
+                         style="background:#f8f9fa;color:#374151">
+                </div>
+                <div class="col">
+                  <label class="form-label fw-semibold mb-1" style="font-size:.78rem;text-transform:uppercase;letter-spacing:.03em">Cantidad</label>
+                  <input type="text" id="mod-ro-cantidad" class="form-control form-control-sm text-end" readonly
+                         style="background:#f8f9fa;color:#374151">
+                </div>
+                <div class="col">
+                  <label class="form-label fw-semibold mb-1" style="font-size:.78rem;text-transform:uppercase;letter-spacing:.03em">Costo Unit.</label>
+                  <input type="text" id="mod-ro-costo" class="form-control form-control-sm text-end" readonly
+                         style="background:#f8f9fa;color:#374151">
+                </div>
+                <div class="col">
+                  <label class="form-label fw-semibold mb-1" style="font-size:.78rem;text-transform:uppercase;letter-spacing:.03em">Total</label>
+                  <input type="text" id="mod-ro-total" class="form-control form-control-sm text-end" readonly
+                         style="background:#f8f9fa;color:#1d4ed8;font-weight:700">
+                </div>
+              </div>
+
+              <div class="mb-3">
+                <label class="form-label fw-semibold" style="font-size:.78rem">Justificación</label>
+                <input type="text" id="mod-justif" class="form-control form-control-sm"
+                       placeholder="Motivo del incremento (ej. adicional de obra)">
+              </div>
+            </div>
+
+            <!-- Pane: cambiar nombre -->
+            <div class="tab-pane fade" id="pane-nom" role="tabpanel">
+              <div class="mb-3">
+                <label class="form-label fw-semibold" style="font-size:.78rem;text-transform:uppercase;letter-spacing:.03em">
+                  Nuevo nombre <span class="text-danger">*</span>
+                </label>
+                <input type="text" id="mod-nom-nuevo" class="form-control form-control-sm" maxlength="300"
+                       placeholder="Descripción del insumo">
+              </div>
+              <div class="mb-3">
+                <label class="form-label fw-semibold" style="font-size:.78rem">Justificación</label>
+                <input type="text" id="mod-nom-just" class="form-control form-control-sm"
+                       placeholder="Motivo del cambio (ej. corrección de tipeo, estandarización)">
+              </div>
+            </div>
+
+          </div>
+
+          <div id="mod-error" class="text-danger mb-2" style="font-size:.78rem;display:none"></div>
+
+          <!-- Historial unificado: ampliaciones + cambios de nombre -->
+          <div id="mod-historial-wrap" style="display:none">
+            <div class="fw-semibold mb-1" style="font-size:.78rem;color:#6b7280;text-transform:uppercase;letter-spacing:.05em">
+              <i class="bi bi-clock-history me-1"></i>Modificaciones previas
+            </div>
+            <table class="table table-sm mb-0" style="font-size:.78rem">
+              <thead style="background:#f8fafc">
+                <tr>
+                  <th style="width:100px">Fecha</th>
+                  <th style="width:90px">Tipo</th>
+                  <th>Detalle</th>
+                  <th style="width:130px">Usuario</th>
+                </tr>
+              </thead>
+              <tbody id="mod-historial-body"></tbody>
+            </table>
+          </div>
+        </div>
+
+      </div>
+      <div class="modal-footer py-2">
+        <button type="button" class="btn btn-outline-secondary btn-sm" data-bs-dismiss="modal">Cancelar</button>
+        <button type="button" class="btn btn-sm" id="btn-mod-guardar"
+                style="background:#f97316;color:#fff;border:none;font-weight:600" disabled>
+          <i class="bi bi-check-lg me-1"></i>Guardar modificación
+        </button>
+      </div>
+    </div>
+  </div>
+</div>
+{% endif %}
+
+<!-- Modal Kardex (historial de ampliaciones, solo lectura) -->
+<div class="modal fade" id="modal-kardex" tabindex="-1" aria-hidden="true">
+  <div class="modal-dialog">
+    <div class="modal-content">
+      <div class="modal-header py-2" style="background:#eff6ff;border-bottom:1px solid #bfdbfe">
+        <h6 class="modal-title" style="font-size:.95rem;color:#1e40af">
+          <i class="bi bi-clock-history me-1" style="color:#2563eb"></i>Historial de modificaciones
+        </h6>
+        <button type="button" class="btn-close btn-sm" data-bs-dismiss="modal"></button>
+      </div>
+      <div class="modal-body">
+        <div class="mb-3">
+          <div style="font-size:.72rem;color:#1e3a8a;text-transform:uppercase;letter-spacing:.05em;font-weight:700">Insumo</div>
+          <div class="fw-semibold mt-1" style="font-size:.9rem">
+            <code id="krd-codigo" style="color:#2563eb;background:#eff6ff;padding:.1rem .35rem;border-radius:3px;margin-right:.35rem"></code>
+            <span id="krd-desc"></span>
+          </div>
+        </div>
+        <div id="krd-vacio" style="display:none;padding:1.5rem;text-align:center;color:#6b7280;font-size:.82rem">
+          <i class="bi bi-inbox d-block mb-2" style="font-size:1.5rem;opacity:.5"></i>
+          Sin modificaciones registradas para este insumo.
+        </div>
+        <div id="krd-tabla-wrap" style="display:none">
+          <table class="table table-sm mb-0" style="font-size:.78rem">
+            <thead class="table-light">
+              <tr>
+                <th>Fecha</th>
+                <th style="width:90px">Tipo</th>
+                <th>Detalle</th>
+                <th>Usuario</th>
+              </tr>
+            </thead>
+            <tbody id="krd-body"></tbody>
+          </table>
+        </div>
+      </div>
+      <div class="modal-footer py-2">
+        <button type="button" class="btn btn-sm btn-secondary" data-bs-dismiss="modal">Cerrar</button>
+      </div>
+    </div>
+  </div>
+</div>
+
 {% endblock %}
 
 {% block extra_js %}
 <script>
-const buscador = document.getElementById('buscador-insumos');
-if (buscador) {
-  buscador.addEventListener('input', function() {
-    const q = this.value.toLowerCase().trim();
-    document.querySelectorAll('table tbody tr').forEach(fila => {
-      fila.style.display = (!q || fila.textContent.toLowerCase().includes(q)) ? '' : 'none';
+// Búsqueda server-side: el form se envía al presionar Enter.
+// (Antes el filtro era client-side con JS y solo filtraba los 30 ítems
+// de la página actual. Ahora recorre toda la lista del presupuesto.)
+
+{% if permisos.puede_editar_presupuesto or permisos.puede_ver_logistica %}
+// ── Modal Modificar insumo ───────────────────────────────────────
+(function() {
+  const modalEl = document.getElementById('modal-modificar');
+  if (!modalEl) return;
+  const modal = new bootstrap.Modal(modalEl);
+  const btnAbrir = document.getElementById('btn-modificar');
+  const inpBuscar = document.getElementById('mod-buscar');
+  const drop = document.getElementById('mod-drop');
+  const divDet = document.getElementById('mod-insumo-detalle');
+  const btnGuardar = document.getElementById('btn-mod-guardar');
+  const inpCant = document.getElementById('mod-cantidad');
+  const inpJust = document.getElementById('mod-justif');
+  const errDiv = document.getElementById('mod-error');
+  const histWrap = document.getElementById('mod-historial-wrap');
+  const histBody = document.getElementById('mod-historial-body');
+  const API = '/almacen/api/productos/';
+  let insumoId = null;
+
+  function getCsrf() {
+    const m = document.cookie.match(/csrftoken=([^;]+)/);
+    return m ? decodeURIComponent(m[1]) : '';
+  }
+
+  const inpNomNuevo = document.getElementById('mod-nom-nuevo');
+  const inpNomJust  = document.getElementById('mod-nom-just');
+  const tabCant = document.getElementById('tab-cant');
+  const tabNom  = document.getElementById('tab-nom');
+
+  function resetTabs() {
+    // Volver a mostrar la pestaña Cantidad activa al abrir.
+    if (window.bootstrap && window.bootstrap.Tab) {
+      new bootstrap.Tab(tabCant).show();
+    }
+  }
+
+  btnAbrir.addEventListener('click', function() {
+    inpBuscar.value = '';
+    insumoId = null;
+    divDet.style.display = 'none';
+    drop.style.display = 'none';
+    inpCant.value = '';
+    inpJust.value = '';
+    if (inpNomNuevo) inpNomNuevo.value = '';
+    if (inpNomJust)  inpNomJust.value = '';
+    errDiv.style.display = 'none';
+    btnGuardar.disabled = true;
+    resetTabs();
+    modal.show();
+  });
+
+  inpBuscar.addEventListener('input', function() {
+    const q = inpBuscar.value.trim();
+    if (!q) { drop.style.display = 'none'; return; }
+    fetch(API + '?q=' + encodeURIComponent(q))
+      .then(r => r.json())
+      .then(data => {
+        if (!data.length) {
+          drop.innerHTML = '<div style="padding:8px 12px;color:#9ca3af;font-size:.8rem">Sin resultados</div>';
+        } else {
+          drop.innerHTML = data.map(p =>
+            `<div class="mod-opt" data-id="${p.id}"
+                  data-codigo="${p.codigo}"
+                  data-desc="${p.descripcion.replace(/"/g,'&quot;')}"
+                  data-unidad="${p.unidad||''}"
+                  style="padding:6px 12px;cursor:pointer;border-bottom:1px solid #f3f4f6;font-size:.8rem">
+                <strong style="color:#d97706">${p.codigo}</strong> ${p.descripcion}
+             </div>`
+          ).join('');
+        }
+        drop.style.display = 'block';
+      });
+  });
+
+  drop.addEventListener('click', function(e) {
+    const opt = e.target.closest('.mod-opt');
+    if (!opt) return;
+    insumoId = opt.dataset.id;
+    // Mostrar código a la izquierda + descripción en la misma línea.
+    inpBuscar.value = '[' + (opt.dataset.codigo || '—') + '] ' + opt.dataset.desc;
+    drop.style.display = 'none';
+    // Precargar el input de cambiar nombre con la descripción actual.
+    if (inpNomNuevo) inpNomNuevo.value = opt.dataset.desc || '';
+    cargarDetalle(insumoId);
+  });
+
+  drop.addEventListener('mouseover', function(e) {
+    const opt = e.target.closest('.mod-opt');
+    if (opt) opt.style.background = '#fff7ed';
+  });
+  drop.addEventListener('mouseout', function(e) {
+    const opt = e.target.closest('.mod-opt');
+    if (opt) opt.style.background = '';
+  });
+
+  function mostrarError(msg) {
+    // errDiv vive dentro de divDet (que está display:none hasta que carga el
+    // detalle). Si falla antes, hay que forzar visible el panel para que el
+    // mensaje se vea.
+    divDet.style.display = '';
+    errDiv.textContent = msg;
+    errDiv.style.display = 'block';
+  }
+
+  function cargarDetalle(id) {
+    errDiv.style.display = 'none';
+    fetch('/presupuesto/insumo/' + id + '/ampliaciones/', {
+      headers: { 'X-Requested-With': 'XMLHttpRequest' }
+    })
+      .then(r => {
+        if (!r.ok) {
+          throw new Error('HTTP ' + r.status + ' — sin acceso al endpoint de modificaciones');
+        }
+        return r.json();
+      })
+      .then(data => {
+        if (!data.ok) {
+          mostrarError(data.error || 'No se pudo cargar el insumo.');
+          return;
+        }
+        try {
+        const i = data.insumo;
+        const nf = (v, d) => parseFloat(v).toLocaleString('es-PE', {minimumFractionDigits:d||0, maximumFractionDigits:d||4});
+        document.getElementById('mod-ins-desc').textContent = i.descripcion;
+        document.getElementById('mod-ins-codigo').textContent = '[' + i.codigo + ']';
+        document.getElementById('mod-ins-total').textContent =
+          nf(i.total_efectivo, 4) + ' ' + (i.unidad || 'und');
+        const amp = parseFloat(i.ampliado);
+        if (amp > 0) {
+          document.getElementById('mod-ins-desglose').textContent =
+            nf(i.cantidad_total, 4) + ' original + ' + nf(amp, 4) + ' agregadas';
+        } else {
+          document.getElementById('mod-ins-desglose').textContent = 'Sin ampliaciones previas';
+        }
+        // Campos read-only al costado del input de cantidad
+        document.getElementById('mod-ro-tipo').value     = i.tipo_display || '';
+        document.getElementById('mod-ro-unidad').value   = i.unidad || '';
+        document.getElementById('mod-ro-cantidad').value = nf(i.total_efectivo, 4);
+        document.getElementById('mod-ro-costo').value    = nf(i.costo_unitario, 2);
+        document.getElementById('mod-ro-total').value    = nf(i.total, 2);
+        divDet.style.display = '';
+        btnGuardar.disabled = false;
+
+        const historial = data.historial || [];
+        if (historial.length) {
+          histBody.innerHTML = historial.map(h => {
+            const esAmp = h.tipo === 'ampliacion';
+            const badge = esAmp
+              ? '<span class="badge" style="background:#fff7ed;color:#c2410c;font-size:.68rem">Cantidad</span>'
+              : '<span class="badge" style="background:#eff6ff;color:#1d4ed8;font-size:.68rem">Nombre</span>';
+            const color = esAmp ? '#c2410c' : '#1d4ed8';
+            const det = `<span style="color:${color};font-weight:600">${h.detalle}</span>`
+              + (h.justificacion ? ` <span class="text-muted">· ${h.justificacion}</span>` : '');
+            return `<tr>
+               <td style="color:#6b7280">${h.fecha}</td>
+               <td>${badge}</td>
+               <td>${det}</td>
+               <td>${h.usuario}</td>
+             </tr>`;
+          }).join('');
+          histWrap.style.display = '';
+        } else {
+          histWrap.style.display = 'none';
+        }
+        } catch(e) {
+          mostrarError('Error al renderizar: ' + (e.message || e));
+        }
+      })
+      .catch(err => {
+        mostrarError('Error de red: ' + err.message);
+      });
+  }
+
+  function tabActiva() {
+    return document.querySelector('#mod-tabs .nav-link.active')?.id || 'tab-cant';
+  }
+
+  btnGuardar.addEventListener('click', function() {
+    errDiv.style.display = 'none';
+    if (!insumoId) {
+      errDiv.textContent = 'Elige un insumo primero.';
+      errDiv.style.display = 'block';
+      return;
+    }
+
+    const esRename = tabActiva() === 'tab-nom';
+    let url, body = new FormData();
+
+    if (esRename) {
+      const nuevo = (inpNomNuevo.value || '').trim();
+      if (!nuevo) {
+        errDiv.textContent = 'La descripción no puede estar vacía.';
+        errDiv.style.display = 'block';
+        return;
+      }
+      body.append('descripcion', nuevo);
+      body.append('justificacion', inpNomJust.value);
+      url = '/presupuesto/insumo/' + insumoId + '/renombrar/';
+    } else {
+      const cant = inpCant.value.trim();
+      if (!cant || parseFloat(cant) <= 0) {
+        errDiv.textContent = 'La cantidad debe ser mayor a 0.';
+        errDiv.style.display = 'block';
+        return;
+      }
+      body.append('cantidad', cant);
+      body.append('justificacion', inpJust.value);
+      url = '/presupuesto/insumo/' + insumoId + '/ampliar/';
+    }
+
+    btnGuardar.disabled = true;
+    const orig = btnGuardar.innerHTML;
+    btnGuardar.innerHTML = '<span class="spinner-border spinner-border-sm" style="width:.8rem;height:.8rem"></span> Guardando...';
+
+    fetch(url, {
+      method: 'POST',
+      headers: { 'X-CSRFToken': getCsrf(), 'X-Requested-With': 'XMLHttpRequest' },
+      body: body,
+    })
+    .then(r => r.json())
+    .then(data => {
+      btnGuardar.disabled = false;
+      btnGuardar.innerHTML = orig;
+      if (!data.ok) {
+        errDiv.textContent = data.error || 'Error al guardar.';
+        errDiv.style.display = 'block';
+        return;
+      }
+      modal.hide();
+      window.location.reload();
+    })
+    .catch(err => {
+      btnGuardar.disabled = false;
+      btnGuardar.innerHTML = orig;
+      errDiv.textContent = 'Error de red: ' + err.message;
+      errDiv.style.display = 'block';
     });
   });
-}
+})();
+{% endif %}
+
+// ── Kardex: clic en fila abre historial de ampliaciones (solo lectura) ──
+(function() {
+  const modalEl = document.getElementById('modal-kardex');
+  if (!modalEl) return;
+  const modal   = new bootstrap.Modal(modalEl);
+  const codigo  = document.getElementById('krd-codigo');
+  const desc    = document.getElementById('krd-desc');
+  const vacio   = document.getElementById('krd-vacio');
+  const wrap    = document.getElementById('krd-tabla-wrap');
+  const body    = document.getElementById('krd-body');
+
+  document.querySelectorAll('.ins-row').forEach(function(row) {
+    row.addEventListener('click', function(e) {
+      const id = row.dataset.insumoId;
+      if (!id) return;
+      codigo.textContent = '…';
+      desc.textContent = '';
+      body.innerHTML = '';
+      vacio.style.display = 'none';
+      wrap.style.display = 'none';
+      modal.show();
+      fetch('/presupuesto/insumo/' + id + '/ampliaciones/')
+        .then(r => r.json())
+        .then(data => {
+          if (!data.ok) {
+            vacio.textContent = data.error || 'Error al cargar historial.';
+            vacio.style.display = 'block';
+            return;
+          }
+          codigo.textContent = data.insumo.codigo;
+          desc.textContent   = data.insumo.descripcion;
+          const historial = data.historial || [];
+          if (!historial.length) {
+            vacio.innerHTML = '<i class="bi bi-inbox d-block mb-2" style="font-size:1.5rem;opacity:.5"></i>Sin modificaciones registradas para este insumo.';
+            vacio.style.display = 'block';
+            return;
+          }
+          body.innerHTML = historial.map(h => {
+            const esAmp = h.tipo === 'ampliacion';
+            const badge = esAmp
+              ? '<span class="badge" style="background:#fff7ed;color:#c2410c;font-size:.68rem">Cantidad</span>'
+              : '<span class="badge" style="background:#eff6ff;color:#1d4ed8;font-size:.68rem">Nombre</span>';
+            const color = esAmp ? '#c2410c' : '#1d4ed8';
+            const det = `<span style="color:${color};font-weight:600">${h.detalle}</span>`
+              + (h.justificacion ? ` <span class="text-muted">· ${h.justificacion}</span>` : '');
+            return `<tr>
+               <td style="color:#6b7280">${h.fecha}</td>
+               <td>${badge}</td>
+               <td>${det}</td>
+               <td>${h.usuario}</td>
+             </tr>`;
+          }).join('');
+          wrap.style.display = 'block';
+        })
+        .catch(err => {
+          vacio.textContent = 'Error de red: ' + err.message;
+          vacio.style.display = 'block';
+        });
+    });
+  });
+})();
 </script>
 {% endblock %}

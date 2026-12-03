@@ -54,9 +54,15 @@
                data-insumo-id="{{ form.instance.insumo_id|default:'' }}">
       </td>
       <td>
-        <input type="number" step="0.0001" name="{{ form.cantidad_requerida.html_name }}"
-               value="{{ form.cantidad_requerida.value|default:'' }}"
-               class="form-control form-control-sm cant-req">
+        <div class="d-flex align-items-center gap-1">
+          <input type="number" step="0.0001" name="{{ form.cantidad_requerida.html_name }}"
+                 value="{{ form.cantidad_requerida.value|default:'' }}"
+                 class="form-control form-control-sm cant-req" style="flex:1">
+          <span class="saldo-info" style="display:none;cursor:help;color:#d97706;font-size:1rem;line-height:1"
+                data-bs-toggle="tooltip" data-bs-placement="top" data-bs-html="true" title="">
+            <i class="bi bi-exclamation-circle-fill"></i>
+          </span>
+        </div>
         <div class="cant-req-error" style="display:none;font-size:.72rem;color:#dc2626;margin-top:2px"></div>
         {% if form.cantidad_requerida.errors %}
         <div class="text-danger" style="font-size:.72rem;margin-top:2px">{{ form.cantidad_requerida.errors.0 }}</div>
@@ -102,6 +108,7 @@
   let activeDropdown = null;
 
   const PROYECTO_ID = '{{ proyecto.pk }}';
+  const REQ_PK      = '{{ req.pk|default:"" }}';
   const HM_UNITS = ['hm', 'h/m'];
   const HH_UNITS = ['hh', 'h/h'];
 
@@ -140,6 +147,34 @@
       .catch(() => { stockInput.value = '—'; });
   }
 
+  function cargarSaldoTooltip(insumoId, saldoSpan) {
+    if (!insumoId || !saldoSpan) return;
+    fetch(API_STOCK + insumoId + '/saldo/')
+      .then(r => r.json())
+      .then(data => {
+        if (!data.ok) { saldoSpan.style.display = 'none'; return; }
+        var yaPedido = parseFloat(data.ya_pedido);
+        var disponible = parseFloat(data.disponible);
+        var unidad = data.unidad || 'und';
+        // Si no hay nada comprometido aún, no mostramos el ícono (no hay
+        // nada que avisar).
+        if (yaPedido <= 0) { saldoSpan.style.display = 'none'; return; }
+        var fmt = function(n){ return n.toLocaleString('es-PE', {maximumFractionDigits: 4}); };
+        var txt = '<strong>DETALLE DE CANTIDAD</strong><br>' +
+                  'Solicitaste ' + fmt(yaPedido) + ' ' + unidad + '<br>' +
+                  'Te queda ' + fmt(disponible) + ' ' + unidad;
+        saldoSpan.setAttribute('title', txt);
+        saldoSpan.setAttribute('data-bs-original-title', txt);
+        saldoSpan.style.display = '';
+        if (window.bootstrap && window.bootstrap.Tooltip) {
+          var existing = bootstrap.Tooltip.getInstance(saldoSpan);
+          if (existing) existing.dispose();
+          new bootstrap.Tooltip(saldoSpan);
+        }
+      })
+      .catch(() => { saldoSpan.style.display = 'none'; });
+  }
+
   function buscar(input, q) {
     if (q === undefined) q = input.value.trim();
     const wrap = input.closest('.prod-wrap');
@@ -148,24 +183,41 @@
     dropdown.style.top   = rect.bottom + 'px';
     dropdown.style.left  = rect.left + 'px';
     dropdown.style.width = rect.width + 'px';
-    fetch(API_PROD + (q ? '?q=' + encodeURIComponent(q) : ''))
+    var params = [];
+    if (q) params.push('q=' + encodeURIComponent(q));
+    if (REQ_PK) params.push('excluir_req=' + encodeURIComponent(REQ_PK));
+    var url = API_PROD + (params.length ? '?' + params.join('&') : '');
+    fetch(url)
       .then(r => r.json())
       .then(data => {
         if (!data.length) {
           dropdown.innerHTML = '<div style="padding:8px 12px;color:#9ca3af;font-size:.8rem">Sin resultados</div>';
         } else {
-          dropdown.innerHTML = data.map(p =>
-            `<div class="prod-opt" data-id="${p.id}" data-unidad="${p.unidad}"
+          dropdown.innerHTML = data.map(p => {
+            var disp = parseFloat(p.disponible || '0');
+            var agotado = !(disp > 0);
+            var style = 'padding:6px 12px;border-bottom:1px solid #f3f4f6;font-size:.8rem';
+            if (agotado) {
+              style += ';cursor:not-allowed;background:#f9fafb;color:#9ca3af;opacity:.7';
+            } else {
+              style += ';cursor:pointer';
+            }
+            var clase = 'prod-opt' + (agotado ? ' prod-opt-agotado' : '');
+            var sufijo = agotado
+              ? ' <span style="color:#dc2626;font-size:.72rem;font-weight:600">· sin saldo</span>'
+              : '';
+            return `<div class="${clase}" data-id="${p.id}" data-unidad="${p.unidad}"
                   data-codigo="${p.codigo}"
                   data-desc="${p.descripcion.replace(/"/g,'&quot;')}"
                   data-cantidad="${p.cantidad_total}"
                   data-cantidad-restante="${p.cantidad_restante}"
+                  data-disponible="${p.disponible || '0'}"
                   data-label="${p.descripcion.replace(/"/g,'&quot;')}"
-                  style="padding:6px 12px;cursor:pointer;border-bottom:1px solid #f3f4f6;font-size:.8rem">
-               <strong style="color:var(--amber-dark)">${p.codigo}</strong>
-               <span style="color:#374151"> ${p.descripcion}</span>
-             </div>`
-          ).join('');
+                  style="${style}">
+               <strong style="color:${agotado ? '#9ca3af' : 'var(--amber-dark)'}">${p.codigo}</strong>
+               <span> ${p.descripcion}</span>${sufijo}
+             </div>`;
+          }).join('');
         }
         dropdown.style.display = 'block';
         activeDropdown = dropdown;
@@ -176,6 +228,12 @@
   document.addEventListener('click', function(e) {
     const opt = e.target.closest('.prod-opt');
     if (opt) {
+      // Sin saldo disponible — no se puede seleccionar
+      if (opt.classList.contains('prod-opt-agotado')) {
+        e.preventDefault();
+        e.stopPropagation();
+        return;
+      }
       const wrap   = opt.closest('.prod-wrap');
       const row    = wrap.closest('.formset-row');
 
@@ -215,10 +273,16 @@
       const cantPres = row ? row.querySelector('.cantidad-pres') : null;
       if (cantPres) {
         cantPres.value = opt.dataset.cantidad;
-        cantPres.dataset.restante = opt.dataset.cantidadRestante;
+        // Límite real = saldo global disponible contra el presupuesto (ya
+        // descontando lo comprometido en REQs activos). No usar
+        // 'cantidad_restante' (p.cantidad) porque se descuenta al emitir
+        // guías y daría un tope más chico que el real disponible.
+        cantPres.dataset.restante = opt.dataset.disponible ?? opt.dataset.cantidadRestante;
       }
       const stockInp = row ? row.querySelector('.stock-display') : null;
       if (stockInp) cargarStock(opt.dataset.id, stockInp);
+      const saldoSp = row ? row.querySelector('.saldo-info') : null;
+      if (saldoSp) cargarSaldoTooltip(opt.dataset.id, saldoSp);
       const itemNum = row ? row.querySelector('.item-num') : null;
       if (itemNum) itemNum.textContent = opt.dataset.codigo;
       opt.closest('.prod-dropdown').style.display = 'none';
@@ -263,6 +327,8 @@
       if (cantPresClr) cantPresClr.value = '';
       const stockInp = row ? row.querySelector('.stock-display') : null;
       if (stockInp) stockInp.value = '—';
+      const saldoSp = row ? row.querySelector('.saldo-info') : null;
+      if (saldoSp) { saldoSp.style.display = 'none'; saldoSp.setAttribute('title', ''); }
       const itemNum = row ? row.querySelector('.item-num') : null;
       if (itemNum) itemNum.textContent = '—';
     }
@@ -291,7 +357,8 @@
     if (e.target.classList.contains('cant-req')) validarCantReq(e.target);
   });
 
-  // Bloquear envío si alguna fila tiene cant. requerida inválida; marcar filas vacías como DELETE
+  // Bloquear envío si alguna fila tiene cant. requerida inválida; marcar filas vacías como DELETE.
+  // El guardado como "borrador" NO valida cantidades (se puede dejar incompleto).
   document.querySelector('form')?.addEventListener('submit', function(ev) {
     // Marcar filas sin insumo ni descripción como DELETE para que Django las ignore
     document.querySelectorAll('.formset-row').forEach(function(row) {
@@ -306,6 +373,10 @@
         if (del) del.checked = true;
       }
     });
+    // Saltar validación cuando el usuario guarda como borrador
+    const submitter = ev.submitter;
+    if (submitter && submitter.name === 'accion' && submitter.value === 'borrador') return;
+
     let ok = true;
     document.querySelectorAll('.formset-row').forEach(function(row) {
       const del = row.querySelector('input[type=checkbox][name$="-DELETE"]');
@@ -364,17 +435,28 @@
     nuevoProdSearch.style.cursor = '';
     nuevoProdSearch.removeAttribute('title');
     tpl.querySelector('.stock-display').value = '—';
+    var nuevoSaldo = tpl.querySelector('.saldo-info');
+    if (nuevoSaldo) {
+      nuevoSaldo.style.display = 'none';
+      nuevoSaldo.setAttribute('title', '');
+      nuevoSaldo.removeAttribute('data-bs-original-title');
+    }
     tpl.style.opacity = '1';
+    tpl.style.display = '';
     tbody.appendChild(tpl);
     const tf = document.querySelector('[name$="-TOTAL_FORMS"]');
     if (tf) tf.value = idx + 1;
     actualizarItems();
-    tpl.querySelector('.prod-search')?.focus();
   });
 
-  // Cargar stock para filas existentes con insumo
+  // Cargar stock + saldo para filas existentes con insumo (al editar un REQ)
   document.querySelectorAll('.stock-display[data-insumo-id]').forEach(function(inp) {
-    if (inp.dataset.insumoId) cargarStock(inp.dataset.insumoId, inp);
+    if (inp.dataset.insumoId) {
+      cargarStock(inp.dataset.insumoId, inp);
+      var row = inp.closest('.formset-row');
+      var saldoSp = row ? row.querySelector('.saldo-info') : null;
+      if (saldoSp) cargarSaldoTooltip(inp.dataset.insumoId, saldoSp);
+    }
   });
 
   actualizarItems();

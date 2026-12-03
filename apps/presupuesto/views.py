@@ -75,68 +75,185 @@ def lista(request, proyecto_id):
 
 @requiere('puede_ver_presupuesto')
 def avance_fisico(request, pk):
-    """Prototipo BI de avance físico. Todos los datos son de ejemplo (no persisten en BD)."""
+    """Registro de Avance Físico: KPIs, Curva S e Incidencias/Eventos
+    leídos de AvanceMensual + IncidenciaObra."""
+    from decimal import Decimal
+    from apps.presupuesto.models import AvanceMensual, IncidenciaObra
+
     presupuesto = get_object_or_404(Presupuesto, pk=pk)
+    proyecto = presupuesto.proyecto
 
-    meses = ['Ene', 'Feb', 'Mar', 'Abr', 'May', 'Jun', 'Jul', 'Ago', 'Sep', 'Oct', 'Nov', 'Dic']
-    programado = [4, 10, 18, 27, 37, 46, 55, 64, 74, 84, 93, 100]
-    ejecutado  = [3, 8, 15, 23, 32, 41, 49, 58, 67, None, None, None]
+    avances = list(AvanceMensual.objects
+                   .filter(proyecto=proyecto)
+                   .order_by('anio', 'mes'))
+    ultimo = avances[-1] if avances else None
 
-    kpis = {
-        'avance_fisico':    58.4,
-        'avance_financiero': 54.1,
-        'desviacion':        4.3,
-        'partidas_ok':       27,
-        'partidas_total':    40,
-        'valorizacion_mes':  185420.30,
-    }
+    total_presup = presupuesto.total_presupuesto() or Decimal('0')
+    monto_acum = sum((a.monto_ejecutado for a in avances), Decimal('0'))
 
-    partidas = [
-        {'codigo': '02.03', 'nombre': 'Movimiento de Tierras',        'programado': 82, 'ejecutado': 61, 'estado': 'ATRASO'},
-        {'codigo': '03.01', 'nombre': 'Obras de Concreto Armado',     'programado': 70, 'ejecutado': 68, 'estado': 'OK'},
-        {'codigo': '04.02', 'nombre': 'Instalaciones Eléctricas',     'programado': 45, 'ejecutado': 22, 'estado': 'ATRASO'},
-        {'codigo': '04.03', 'nombre': 'Instalaciones Sanitarias',     'programado': 50, 'ejecutado': 47, 'estado': 'OK'},
-        {'codigo': '05.01', 'nombre': 'Arquitectura — Acabados',      'programado': 30, 'ejecutado': 12, 'estado': 'ATRASO'},
-        {'codigo': '06.01', 'nombre': 'Estructuras Metálicas',        'programado': 65, 'ejecutado': 65, 'estado': 'OK'},
-        {'codigo': '07.01', 'nombre': 'Pavimentos y Veredas',         'programado': 20, 'ejecutado': 5,  'estado': 'ATRASO'},
-        {'codigo': '08.01', 'nombre': 'Obras Exteriores',             'programado': 15, 'ejecutado': 15, 'estado': 'OK'},
-    ]
-    for p in partidas:
-        p['desviacion'] = p['ejecutado'] - p['programado']
+    if ultimo:
+        kpis = {
+            'avance_fisico':     float(ultimo.ejecutado_pct),
+            'avance_financiero': float((monto_acum / total_presup * 100) if total_presup else 0),
+            'desviacion':        float(ultimo.ejecutado_pct - ultimo.programado_pct),
+            'partidas_ok':       0,
+            'partidas_total':    presupuesto.partidas.count(),
+            'valorizacion_mes':  float(ultimo.monto_ejecutado),
+        }
+    else:
+        kpis = {
+            'avance_fisico': 0, 'avance_financiero': 0, 'desviacion': 0,
+            'partidas_ok': 0, 'partidas_total': presupuesto.partidas.count(),
+            'valorizacion_mes': 0,
+        }
 
-    incidencias = [
-        {'fecha': '2026-07-02', 'tipo': 'INCIDENCIA', 'severidad': 'ALTA',  'partida': '02.03 Movimiento de Tierras',    'descripcion': 'Napa freática encontrada a 1.8 m, obliga a rediseñar excavación.', 'responsable': 'Ing. Residente', 'estado': 'ABIERTA'},
-        {'fecha': '2026-07-05', 'tipo': 'EVENTO',      'severidad': 'BAJA',  'partida': '—',                              'descripcion': 'Visita de supervisión de la Entidad — sin observaciones.',          'responsable': 'Supervisión',    'estado': 'CERRADA'},
-        {'fecha': '2026-07-09', 'tipo': 'INCIDENCIA', 'severidad': 'MEDIA', 'partida': '04.02 Instalaciones Eléctricas', 'descripcion': 'Retraso de proveedor en entrega de tableros eléctricos (7 días).', 'responsable': 'Logística',      'estado': 'ABIERTA'},
-        {'fecha': '2026-07-12', 'tipo': 'INCIDENCIA', 'severidad': 'ALTA',  'partida': '—',                              'descripcion': 'Accidente leve de personal — corte superficial, atendido en obra.', 'responsable': 'Prevencionista', 'estado': 'CERRADA'},
-        {'fecha': '2026-07-15', 'tipo': 'EVENTO',      'severidad': 'MEDIA', 'partida': '—',                              'descripcion': 'Paro de transportistas de la zona — acceso restringido medio día.', 'responsable': 'Ing. Residente', 'estado': 'CERRADA'},
-        {'fecha': '2026-07-18', 'tipo': 'INCIDENCIA', 'severidad': 'BAJA',  'partida': '07.01 Pavimentos y Veredas',     'descripcion': 'Lluvia inesperada retrasó vaciado de concreto medio día.',          'responsable': 'Ing. Residente', 'estado': 'CERRADA'},
-        {'fecha': '2026-07-22', 'tipo': 'INCIDENCIA', 'severidad': 'MEDIA', 'partida': '05.01 Arquitectura — Acabados',  'descripcion': 'Diferencia de metrados detectada en cotización de acabados.',       'responsable': 'Oficina Técnica','estado': 'ABIERTA'},
-        {'fecha': '2026-07-25', 'tipo': 'EVENTO',      'severidad': 'BAJA',  'partida': '—',                              'descripcion': 'Capacitación de seguridad (trabajos en altura) — 100% asistencia.',  'responsable': 'Prevencionista', 'estado': 'CERRADA'},
-    ]
+    # Curva S: meses como etiquetas "Ene 26", valores acumulados.
+    meses_lbl, serie_prog, serie_ejec = [], [], []
+    for a in avances:
+        meses_lbl.append(f'{a.get_mes_display()} {str(a.anio)[-2:]}')
+        serie_prog.append(float(a.programado_pct))
+        serie_ejec.append(float(a.ejecutado_pct))
+
+    incidencias_qs = (IncidenciaObra.objects
+                      .filter(proyecto=proyecto)
+                      .select_related('partida')
+                      .order_by('-fecha', '-id'))
+    incidencias_list = list(incidencias_qs)
     incidencias_kpis = {
-        'abiertas':  sum(1 for i in incidencias if i['estado'] == 'ABIERTA'),
-        'cerradas':  sum(1 for i in incidencias if i['estado'] == 'CERRADA'),
-        'eventos':   sum(1 for i in incidencias if i['tipo'] == 'EVENTO'),
-        'altas':     sum(1 for i in incidencias if i['severidad'] == 'ALTA'),
+        'abiertas': sum(1 for i in incidencias_list if i.estado == 'ABIERTA'),
+        'cerradas': sum(1 for i in incidencias_list if i.estado == 'CERRADA'),
+        'eventos':  sum(1 for i in incidencias_list if i.tipo == 'EVENTO'),
+        'altas':    sum(1 for i in incidencias_list if i.severidad == 'ALTA'),
     }
+
+    partidas_lista = list(presupuesto.partidas
+                          .filter(nivel__lte=2)
+                          .order_by('codigo')[:40])
 
     return render(request, 'presupuesto/avance_fisico.html', {
-        'presupuesto': presupuesto,
-        'proyecto':    presupuesto.proyecto,
-        'kpis':        kpis,
-        'partidas':    partidas,
-        'incidencias':      incidencias,
-        'incidencias_kpis': incidencias_kpis,
+        'presupuesto':       presupuesto,
+        'proyecto':          proyecto,
+        'kpis':              kpis,
+        'avances':           avances,
+        'incidencias':       incidencias_list,
+        'incidencias_kpis':  incidencias_kpis,
+        'partidas_proy':     partidas_lista,
+        'monto_acumulado':   monto_acum,
         'curva_s_json': json.dumps({
-            'meses': meses, 'programado': programado, 'ejecutado': ejecutado,
-        }),
-        'avance_partidas_json': json.dumps({
-            'labels':     [f"{p['codigo']} {p['nombre']}" for p in partidas],
-            'programado': [p['programado'] for p in partidas],
-            'ejecutado':  [p['ejecutado'] for p in partidas],
+            'meses': meses_lbl, 'programado': serie_prog, 'ejecutado': serie_ejec,
         }),
     })
+
+
+@requiere('puede_editar_presupuesto')
+@require_POST
+def avance_guardar(request, pk):
+    """Crea o actualiza un AvanceMensual (clave única proyecto+anio+mes)."""
+    from decimal import Decimal, InvalidOperation
+    from django.http import JsonResponse
+    from apps.presupuesto.models import AvanceMensual
+
+    presupuesto = get_object_or_404(Presupuesto, pk=pk)
+    proyecto = presupuesto.proyecto
+
+    try:
+        anio = int(request.POST.get('anio') or 0)
+        mes  = int(request.POST.get('mes') or 0)
+        if not (2000 < anio < 2100 and 1 <= mes <= 12):
+            raise ValueError
+        prog = Decimal(request.POST.get('programado_pct') or '0')
+        ejec = Decimal(request.POST.get('ejecutado_pct') or '0')
+        mprog = Decimal(request.POST.get('monto_programado') or '0')
+        mejec = Decimal(request.POST.get('monto_ejecutado') or '0')
+    except (ValueError, InvalidOperation):
+        return JsonResponse({'ok': False, 'error': 'Datos inválidos.'}, status=400)
+    if not (0 <= prog <= 100) or not (0 <= ejec <= 100):
+        return JsonResponse({'ok': False, 'error': 'Los % deben estar entre 0 y 100.'}, status=400)
+
+    obs = (request.POST.get('observaciones') or '').strip()
+    pk_edit = request.POST.get('pk') or ''
+
+    if pk_edit:
+        obj = get_object_or_404(AvanceMensual, pk=int(pk_edit), proyecto=proyecto)
+        obj.anio = anio; obj.mes = mes
+        obj.programado_pct = prog; obj.ejecutado_pct = ejec
+        obj.monto_programado = mprog; obj.monto_ejecutado = mejec
+        obj.observaciones = obs
+        obj.save()
+    else:
+        AvanceMensual.objects.update_or_create(
+            proyecto=proyecto, anio=anio, mes=mes,
+            defaults={
+                'programado_pct': prog, 'ejecutado_pct': ejec,
+                'monto_programado': mprog, 'monto_ejecutado': mejec,
+                'observaciones': obs, 'created_by': request.user,
+            },
+        )
+    return JsonResponse({'ok': True})
+
+
+@requiere('puede_editar_presupuesto')
+@require_POST
+def avance_eliminar(request, pk, avance_pk):
+    from django.http import JsonResponse
+    from apps.presupuesto.models import AvanceMensual
+    presupuesto = get_object_or_404(Presupuesto, pk=pk)
+    AvanceMensual.objects.filter(pk=avance_pk, proyecto=presupuesto.proyecto).delete()
+    return JsonResponse({'ok': True})
+
+
+@requiere('puede_editar_presupuesto')
+@require_POST
+def incidencia_guardar(request, pk):
+    """Crea o actualiza una IncidenciaObra."""
+    import datetime
+    from django.http import JsonResponse
+    from apps.presupuesto.models import IncidenciaObra, Partida
+
+    presupuesto = get_object_or_404(Presupuesto, pk=pk)
+    proyecto = presupuesto.proyecto
+
+    fecha_raw = (request.POST.get('fecha') or '').strip()
+    try:
+        fecha = datetime.date.fromisoformat(fecha_raw)
+    except ValueError:
+        return JsonResponse({'ok': False, 'error': 'Fecha inválida.'}, status=400)
+    tipo = request.POST.get('tipo') or 'INCIDENCIA'
+    severidad = request.POST.get('severidad') or 'MEDIA'
+    descripcion = (request.POST.get('descripcion') or '').strip()
+    if not descripcion:
+        return JsonResponse({'ok': False, 'error': 'La descripción es obligatoria.'}, status=400)
+    responsable = (request.POST.get('responsable') or '').strip()
+    estado = request.POST.get('estado') or 'ABIERTA'
+    partida_pk = (request.POST.get('partida') or '').strip() or None
+    partida = None
+    if partida_pk:
+        partida = Partida.objects.filter(pk=partida_pk, presupuesto=presupuesto).first()
+
+    pk_edit = request.POST.get('pk') or ''
+    if pk_edit:
+        inc = get_object_or_404(IncidenciaObra, pk=int(pk_edit), proyecto=proyecto)
+        inc.fecha = fecha; inc.tipo = tipo; inc.severidad = severidad
+        inc.descripcion = descripcion; inc.responsable = responsable
+        inc.estado = estado; inc.partida = partida
+        inc.save()
+    else:
+        IncidenciaObra.objects.create(
+            proyecto=proyecto, fecha=fecha, tipo=tipo, severidad=severidad,
+            descripcion=descripcion, responsable=responsable, estado=estado,
+            partida=partida, created_by=request.user,
+        )
+    return JsonResponse({'ok': True})
+
+
+@requiere('puede_editar_presupuesto')
+@require_POST
+def incidencia_eliminar(request, pk, inc_pk):
+    from django.http import JsonResponse
+    from apps.presupuesto.models import IncidenciaObra
+    presupuesto = get_object_or_404(Presupuesto, pk=pk)
+    IncidenciaObra.objects.filter(pk=inc_pk, proyecto=presupuesto.proyecto).delete()
+    return JsonResponse({'ok': True})
 
 
 @requiere('puede_editar_presupuesto')
@@ -188,25 +305,215 @@ def detalle(request, pk):
     })
 
 
-@requiere('puede_ver_presupuesto')
+@requiere('puede_ver_presupuesto', 'puede_ver_logistica')
 def insumos(request, pk):
+    from django.db.models import Sum, Count, Q, Value, DecimalField as DFld
+    from django.db.models.functions import Coalesce, LPad
+    from django.core.paginator import Paginator
+    from decimal import Decimal
     presupuesto = get_object_or_404(Presupuesto, pk=pk)
     tipo_sel = request.GET.get('tipo', '')
+    q = (request.GET.get('q') or '').strip()
     qs_all = presupuesto.insumos.all()
     qs = qs_all.filter(tipo=tipo_sel) if tipo_sel else qs_all
+    # Búsqueda server-side (soporta código, descripción y unidad). Es
+    # importante filtrar acá antes de paginar, para que la búsqueda no
+    # quede limitada a los 30 visibles.
+    if q:
+        qs = qs.filter(
+            Q(codigo__icontains=q) |
+            Q(descripcion__icontains=q) |
+            Q(unidad__icontains=q)
+        )
+    # Anotar ampliaciones por insumo + código con left-padding para ordenar
+    # por número natural (el código viene como texto "1", "2", "10", "100"...).
+    # LPad convierte "1" → "0000000001" y "10" → "0000000010", así orden
+    # lexicográfico = orden numérico. No falla con strings vacíos.
+    dec = DFld(max_digits=18, decimal_places=4)
+    qs = qs.annotate(
+        ampliado=Coalesce(Sum('ampliaciones__cantidad'),
+                          0, output_field=dec),
+        n_ampliaciones=Count('ampliaciones'),
+        codigo_sort=LPad('codigo', 10, Value('0')),
+    ).order_by('tipo', 'codigo_sort')
+    # total_sum = Σ (cantidad_total + ampliado) × costo_unitario sobre el filtro vigente.
+    total_sum = Decimal('0')
+    for ins in qs:
+        cant_ef = (ins.cantidad_total or 0) + (ins.ampliado or 0)
+        total_sum += Decimal(cant_ef) * (ins.costo_unitario or Decimal('0'))
+
+    # Paginación: 30 por página (fijo, sin selector en la UI).
+    page_size = 30
+    paginator = Paginator(qs, page_size)
+    page_obj = paginator.get_page(request.GET.get('page'))
+
     return render(request, 'presupuesto/insumos.html', {
         'presupuesto':   presupuesto,
         'proyecto':      presupuesto.proyecto,
-        'insumos':       qs,
+        'insumos':       page_obj.object_list,
+        'page_obj':      page_obj,
+        'paginator':     paginator,
+        'page_size':     page_size,
         'insumos_total': qs_all.count(),
+        'total_sum':     total_sum,
         'tipos':         TIPOS_RECURSO,
         'tipo_sel':      tipo_sel,
+        'q':             q,
         'totales': {
             'mano_obra':    qs_all.filter(tipo='MANO_OBRA'),
             'materiales':   qs_all.filter(tipo='MATERIAL'),
             'equipos':      qs_all.filter(tipo='EQUIPO'),
             'subcontratos': qs_all.filter(tipo='SUBCONTRATO'),
         }
+    })
+
+
+@requiere('puede_editar_presupuesto', 'puede_ver_logistica')
+def insumo_ampliar(request, pk):
+    """AJAX POST: agrega una ampliación de cantidad a un insumo. La cantidad
+    importada original (cantidad_total) no se toca — queda la fila como
+    trazabilidad. La cantidad efectiva pasa a ser cantidad_total + Σ ampliaciones."""
+    from decimal import Decimal, InvalidOperation
+    from django.http import JsonResponse
+    from .models import InsumoPresupuesto, AmpliacionInsumo
+
+    if request.method != 'POST':
+        return JsonResponse({'ok': False, 'error': 'Método no permitido.'}, status=405)
+    try:
+        insumo = InsumoPresupuesto.objects.get(pk=pk)
+    except InsumoPresupuesto.DoesNotExist:
+        return JsonResponse({'ok': False, 'error': 'Insumo no encontrado.'}, status=404)
+
+    raw_cant = (request.POST.get('cantidad') or '').strip()
+    justif = (request.POST.get('justificacion') or '').strip()
+    try:
+        cantidad = Decimal(raw_cant)
+    except (InvalidOperation, ValueError):
+        return JsonResponse({'ok': False, 'error': 'Cantidad inválida.'}, status=400)
+    if cantidad <= 0:
+        return JsonResponse({'ok': False, 'error': 'La cantidad debe ser mayor a 0.'}, status=400)
+
+    AmpliacionInsumo.objects.create(
+        insumo=insumo, cantidad=cantidad,
+        justificacion=justif, usuario=request.user,
+    )
+    log(request, 'EDITAR', 'Presupuesto',
+        f'Insumo "{insumo.descripcion}" ampliado en +{cantidad} {insumo.unidad or "und"} '
+        f'por {request.user.get_full_name() or request.user.username}')
+
+    return JsonResponse({
+        'ok':              True,
+        'cantidad_total':  str(insumo.cantidad_total or Decimal('0')),
+        'ampliado':        str(insumo.cantidad_ampliada()),
+        'total_efectivo':  str(insumo.cantidad_total_efectiva()),
+    })
+
+
+@requiere('puede_ver_presupuesto', 'puede_editar_presupuesto', 'puede_ver_logistica')
+def insumo_ampliaciones_json(request, pk):
+    """GET: datos del insumo + historial unificado (ampliaciones de cantidad
+    y cambios de nombre) para el modal/kardex."""
+    from django.http import JsonResponse
+    from .models import InsumoPresupuesto
+    try:
+        insumo = InsumoPresupuesto.objects.get(pk=pk)
+    except InsumoPresupuesto.DoesNotExist:
+        return JsonResponse({'ok': False, 'error': 'Insumo no encontrado.'}, status=404)
+
+    amps = [{
+        'cantidad':      str(a.cantidad),
+        'justificacion': a.justificacion or '',
+        'usuario':       (a.usuario.get_full_name() or a.usuario.username) if a.usuario else '—',
+        'fecha':         a.fecha.strftime('%d/%m/%Y %H:%M'),
+    } for a in insumo.ampliaciones.select_related('usuario').all()[:50]]
+
+    # Historial unificado: ampliaciones + cambios de nombre ordenados por fecha desc
+    eventos = []
+    for a in insumo.ampliaciones.select_related('usuario').all():
+        eventos.append({
+            'tipo':          'ampliacion',
+            'fecha_raw':     a.fecha,
+            'fecha':         a.fecha.strftime('%d/%m/%Y %H:%M'),
+            'detalle':       f'+{a.cantidad} {insumo.unidad or ""}'.strip(),
+            'justificacion': a.justificacion or '',
+            'usuario':       (a.usuario.get_full_name() or a.usuario.username) if a.usuario else '—',
+        })
+    for c in insumo.cambios_nombre.select_related('usuario').all():
+        eventos.append({
+            'tipo':          'rename',
+            'fecha_raw':     c.fecha,
+            'fecha':         c.fecha.strftime('%d/%m/%Y %H:%M'),
+            'detalle':       f'"{c.nombre_anterior}" → "{c.nombre_nuevo}"',
+            'justificacion': c.justificacion or '',
+            'usuario':       (c.usuario.get_full_name() or c.usuario.username) if c.usuario else '—',
+        })
+    eventos.sort(key=lambda e: e['fecha_raw'], reverse=True)
+    for e in eventos:
+        e.pop('fecha_raw', None)
+
+    from decimal import Decimal
+    costo = insumo.costo_unitario or Decimal('0')
+    total_efectivo = insumo.cantidad_total_efectiva()
+    return JsonResponse({
+        'ok': True,
+        'insumo': {
+            'id':             insumo.pk,
+            'codigo':         insumo.codigo,
+            'descripcion':    insumo.descripcion,
+            'tipo':           insumo.tipo,
+            'tipo_display':   insumo.get_tipo_display(),
+            'unidad':         insumo.unidad or '',
+            'cantidad_total': str(insumo.cantidad_total or 0),
+            'ampliado':       str(insumo.cantidad_ampliada()),
+            'total_efectivo': str(total_efectivo),
+            'costo_unitario': str(costo),
+            'total':          str((total_efectivo * costo).quantize(Decimal('0.01'))),
+        },
+        'ampliaciones': amps,
+        'historial':    eventos,
+    })
+
+
+@requiere('puede_editar_presupuesto', 'puede_ver_logistica')
+def insumo_renombrar(request, pk):
+    """AJAX POST: cambia la descripción (nombre) del insumo y registra el cambio
+    en CambioNombreInsumo con usuario y fecha."""
+    from django.http import JsonResponse
+    from .models import InsumoPresupuesto, CambioNombreInsumo
+
+    if request.method != 'POST':
+        return JsonResponse({'ok': False, 'error': 'Método no permitido.'}, status=405)
+    try:
+        insumo = InsumoPresupuesto.objects.get(pk=pk)
+    except InsumoPresupuesto.DoesNotExist:
+        return JsonResponse({'ok': False, 'error': 'Insumo no encontrado.'}, status=404)
+
+    nuevo = (request.POST.get('descripcion') or '').strip()
+    justif = (request.POST.get('justificacion') or '').strip()
+    if not nuevo:
+        return JsonResponse({'ok': False, 'error': 'La descripción no puede estar vacía.'}, status=400)
+    if len(nuevo) > 300:
+        return JsonResponse({'ok': False, 'error': 'La descripción supera los 300 caracteres.'}, status=400)
+    anterior = insumo.descripcion or ''
+    if nuevo == anterior:
+        return JsonResponse({'ok': False, 'error': 'El nombre no cambió.'}, status=400)
+
+    CambioNombreInsumo.objects.create(
+        insumo=insumo,
+        nombre_anterior=anterior,
+        nombre_nuevo=nuevo,
+        justificacion=justif,
+        usuario=request.user,
+    )
+    insumo.descripcion = nuevo
+    insumo.save(update_fields=['descripcion'])
+    log(request, 'EDITAR', 'Presupuesto',
+        f'Insumo renombrado: "{anterior}" → "{nuevo}" '
+        f'por {request.user.get_full_name() or request.user.username}')
+
+    return JsonResponse({
+        'ok':          True,
+        'descripcion': insumo.descripcion,
     })
 
 
@@ -239,6 +546,28 @@ def importar(request, pk):
                     messages.success(request,
                         f'Detectado: Lista de Insumos. {total} recursos importados '
                         f'(Mano de Obra, Materiales, Equipos, Sub-contratos).')
+                    unidades_desc = info.get('unidades_desc', [])
+                    if unidades_desc:
+                        from apps.configuracion.unidades_defaults import registrar_unidades_desconocidas
+                        con_nombre, sin_nombre, _ = registrar_unidades_desconocidas(unidades_desc)
+                        partes = []
+                        if con_nombre:
+                            partes.append(
+                                f'{len(con_nombre)} reconocida(s) del catálogo estándar '
+                                f'({", ".join(con_nombre)})'
+                            )
+                        if sin_nombre:
+                            partes.append(
+                                f'{len(sin_nombre)} nueva(s) sin nombre completo '
+                                f'({", ".join(sin_nombre)}) — editá su nombre en '
+                                f'Configuración → Unidades de Medida'
+                            )
+                        if partes:
+                            messages.info(
+                                request,
+                                'Unidades agregadas automáticamente al catálogo: ' +
+                                '; '.join(partes) + '.'
+                            )
                     return redirect('presupuesto:insumos', pk=presupuesto.pk)
                 else:
                     if info['sin_precio'] == total:
@@ -275,10 +604,26 @@ def importar(request, pk):
                     f'{total} insumos importados en {presupuesto.proyecto.codigo} desde {archivo.name}')
                 messages.success(request, f'{total} insumos importados correctamente.')
                 if unidades_desc:
-                    lista = ', '.join(f'"{u}"' for u in unidades_desc)
-                    messages.warning(request,
-                        f'Se encontraron {len(unidades_desc)} abreviatura(s) de unidad no reconocidas: {lista}. '
-                        f'Agrégalas en Configuración → Unidades de Medida para normalizarlas en futuros imports.')
+                    from apps.configuracion.unidades_defaults import registrar_unidades_desconocidas
+                    con_nombre, sin_nombre, _ = registrar_unidades_desconocidas(unidades_desc)
+                    partes = []
+                    if con_nombre:
+                        partes.append(
+                            f'{len(con_nombre)} reconocida(s) del catálogo estándar '
+                            f'({", ".join(con_nombre)})'
+                        )
+                    if sin_nombre:
+                        partes.append(
+                            f'{len(sin_nombre)} nueva(s) sin nombre completo '
+                            f'({", ".join(sin_nombre)}) — editá su nombre en '
+                            f'Configuración → Unidades de Medida'
+                        )
+                    if partes:
+                        messages.info(
+                            request,
+                            'Unidades agregadas automáticamente al catálogo: ' +
+                            '; '.join(partes) + '.'
+                        )
                 return redirect('presupuesto:insumos', pk=presupuesto.pk)
 
             elif tipo == 'pdf':

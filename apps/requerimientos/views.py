@@ -8,15 +8,57 @@ from .forms import RequerimientoForm, DetalleRequerimientoFormSet
 from config.permisos import requiere, tiene, proyecto_visible
 
 
-def _siguiente_numero(proyecto):
-    ultimo = proyecto.requerimientos.order_by('-pk').first()
+def _errores_saldo_global(formset, excluir_req_pk=None):
+    """Valida que el total pedido por insumo en este REQ no supere el saldo
+    global disponible del presupuesto. Devuelve lista de mensajes de error
+    (vacía si todo OK). Suma líneas duplicadas del mismo insumo dentro del REQ.
+    """
+    from apps.presupuesto.services import saldo_disponible_insumo, consolidar_por_insumo
+    from apps.presupuesto.models import InsumoPresupuesto
+
+    pares = []
+    for f in formset:
+        if not f.cleaned_data or f.cleaned_data.get('DELETE'):
+            continue
+        insumo = f.cleaned_data.get('insumo')
+        cant_req = f.cleaned_data.get('cantidad_requerida') or 0
+        if insumo and cant_req:
+            pares.append((insumo.pk, cant_req))
+    pedido = consolidar_por_insumo(pares)
+    insumos_por_id = {ins.pk: ins for ins in
+                      InsumoPresupuesto.objects.filter(pk__in=pedido.keys())}
+    errores = []
+    for insumo_id, cant in pedido.items():
+        ins = insumos_por_id.get(insumo_id)
+        if not ins:
+            continue
+        disp = saldo_disponible_insumo(ins, excluir_req_pk=excluir_req_pk)
+        if cant > disp:
+            errores.append(
+                f'"{ins.descripcion}": pediste {cant} pero solo quedan {disp} '
+                f'{ins.unidad or "und"} disponibles en el presupuesto. '
+                f'Espera a que logística apruebe tu solicitud.'
+            )
+    return errores
+
+
+def _siguiente_numero(proyecto, origen='OBRA'):
+    """Siguiente correlativo por proyecto, separado por origen.
+
+    - OBRA    → '001', '002', ... (compatibilidad: JO ve REQ001 como siempre).
+    - ALMACEN → 'A001', 'A002', ... (el prefijo queda dentro de `numero` para
+      que `REQ{numero}` concatene bien en templates como "REQA001").
+    """
+    qs = proyecto.requerimientos.filter(origen=origen)
+    ultimo = qs.order_by('-pk').first()
+    prefijo = 'A' if origen == 'ALMACEN' else ''
     if not ultimo:
-        return '001'
+        return f'{prefijo}001'
     try:
         n = int(''.join(filter(str.isdigit, str(ultimo.numero))))
-        return str(n + 1).zfill(3)
+        return f'{prefijo}{str(n + 1).zfill(3)}'
     except (ValueError, AttributeError):
-        return str(proyecto.requerimientos.count() + 1).zfill(3)
+        return f'{prefijo}{str(qs.count() + 1).zfill(3)}'
 
 
 def _siguiente_numero_global():
@@ -62,7 +104,7 @@ def lista(request, proyecto_id):
 @requiere('puede_aprobar_requerimientos')
 @proyecto_visible
 def bandeja_entrada(request, proyecto_id):
-    """Bandeja del Administrador de Obra: lista los requerimientos en estado
+    """Bandeja del Jefe de obra: lista los requerimientos en estado
     `SOLICITADO` que le mandó el Almacenero. Desde aquí puede abrir cada uno
     para editar/aprobar y enviar a Logística. Ver REGLAS_NEGOCIO.md §10.
     """
@@ -98,12 +140,26 @@ def crear(request, proyecto_id):
     modo_ajuste = request.GET.get('ajuste') == '1' or request.POST.get('modo_ajuste') == '1'
     if request.method == 'POST':
         form = RequerimientoForm(request.POST, proyecto=proyecto)
+        accion = request.POST.get('accion', 'borrador')
         formset = DetalleRequerimientoFormSet(
             request.POST, prefix='detalles',
-            form_kwargs={'modo_ajuste': modo_ajuste},
+            form_kwargs={'modo_ajuste': modo_ajuste, 'modo_borrador': accion == 'borrador'},
         )
-        accion = request.POST.get('accion', 'borrador')
         if form.is_valid() and formset.is_valid():
+            # Validar saldo global del presupuesto por insumo (salvo
+            # modo_ajuste, que precisamente autoriza exceder lo presupuestado).
+            errores_saldo = [] if modo_ajuste else _errores_saldo_global(formset)
+            if errores_saldo:
+                for e in errores_saldo:
+                    messages.error(request, e)
+                return render(request, 'requerimientos/form.html', {
+                    'form': form, 'formset': formset, 'proyecto': proyecto,
+                    'empresa': empresa,
+                    'titulo': 'Nuevo Ajuste' if modo_ajuste else 'Nuevo Requerimiento',
+                    'siguiente_numero': siguiente,
+                    'numero_global': siguiente_global,
+                    'modo_ajuste': modo_ajuste,
+                })
             req = form.save(commit=False)
             req.proyecto = proyecto
             req.es_ajuste = modo_ajuste
@@ -132,11 +188,23 @@ def crear(request, proyecto_id):
                 messages.success(request, f'{tipo_txt} REQ{req.numero} guardado como borrador.')
             return redirect('requerimientos:detalle', pk=req.pk)
     else:
+        # Solicitante y cargo salen del PERFIL del usuario logueado — no del
+        # responsable del proyecto. Así, cada rol (Jefe de obra, Almacenero,
+        # Logística) ve sus propios datos. Para cambiar nombre/cargo, se
+        # edita el Perfil (/configuracion/perfil/) o desde el superadmin.
+        cargo_user = ''
+        try:
+            cargo_user = request.user.perfil.cargo or (
+                request.user.perfil.rol.nombre if request.user.perfil.rol else ''
+            )
+        except AttributeError:
+            pass
+
         form = RequerimientoForm(proyecto=proyecto, initial={
             'numero': siguiente,
             'obra': proyecto.nombre,
-            'solicitante': proyecto.responsable,
-            'cargo_solicitante': proyecto.cargo_responsable,
+            'solicitante': request.user.get_full_name() or request.user.username,
+            'cargo_solicitante': cargo_user,
             'sector_obra': proyecto.sector,
         })
         formset = DetalleRequerimientoFormSet(
@@ -185,16 +253,29 @@ def solicitar(request, proyecto_id):
 
     proyecto = get_object_or_404(Proyecto, pk=proyecto_id)
     empresa = ConfigEmpresa.get()
-    siguiente = _siguiente_numero(proyecto)
+    siguiente = _siguiente_numero(proyecto, origen='ALMACEN')
     siguiente_global = _siguiente_numero_global()
 
     if request.method == 'POST':
         form = RequerimientoForm(request.POST, proyecto=proyecto)
         formset = DetalleRequerimientoFormSet(request.POST, prefix='detalles')
         if form.is_valid() and formset.is_valid():
+            # El Almacenero no tiene modo_ajuste: siempre validar saldo global.
+            errores_saldo = _errores_saldo_global(formset)
+            if errores_saldo:
+                for e in errores_saldo:
+                    messages.error(request, e)
+                return render(request, 'requerimientos/solicitar.html', {
+                    'form': form, 'formset': formset, 'proyecto': proyecto,
+                    'empresa': empresa,
+                    'titulo': 'Nuevo Requerimiento de Almacén',
+                    'siguiente_numero': siguiente,
+                    'numero_global': siguiente_global,
+                })
             req = form.save(commit=False)
             req.proyecto = proyecto
             req.estado = 'SOLICITADO'
+            req.origen = 'ALMACEN'
             req.numero = siguiente
             req.numero_global = siguiente_global
             req.created_by = request.user
@@ -211,7 +292,7 @@ def solicitar(request, proyecto_id):
                 mensaje=f'Solicitada por {request.user.get_full_name() or request.user.username} — {proyecto.codigo}. Pendiente en Bandeja de Entrada.',
                 tipo='info',
             )
-            messages.success(request, f'Solicitud REQ{req.numero} enviada al Administrador de Obra.')
+            messages.success(request, f'Solicitud REQ{req.numero} enviada al Jefe de obra.')
             return redirect('requerimientos:lista', proyecto_id=proyecto_id)
     else:
         # Cargo del Almacenero: viene de su PerfilUsuario.cargo; si está vacío,
@@ -238,7 +319,7 @@ def solicitar(request, proyecto_id):
     return render(request, 'requerimientos/solicitar.html', {
         'form': form, 'formset': formset, 'proyecto': proyecto,
         'empresa': empresa,
-        'titulo': 'Solicitar material',
+        'titulo': 'Nuevo Requerimiento de Almacén',
         'siguiente_numero': siguiente,
         'numero_global': siguiente_global,
     })
@@ -252,12 +333,28 @@ def editar(request, pk):
     empresa  = ConfigEmpresa.get()
     if request.method == 'POST':
         form = RequerimientoForm(request.POST, instance=req, proyecto=proyecto)
+        accion = request.POST.get('accion', '')
         formset = DetalleRequerimientoFormSet(
             request.POST, instance=req, prefix='detalles',
-            form_kwargs={'modo_ajuste': req.es_ajuste},
+            form_kwargs={'modo_ajuste': req.es_ajuste, 'modo_borrador': accion == 'borrador'},
         )
-        accion = request.POST.get('accion', '')
         if form.is_valid() and formset.is_valid():
+            # Validar saldo global (excluyendo este REQ para no contarse a sí
+            # mismo si ya estaba en un estado comprometido).
+            errores_saldo = [] if req.es_ajuste else _errores_saldo_global(
+                formset, excluir_req_pk=req.pk,
+            )
+            if errores_saldo:
+                for e in errores_saldo:
+                    messages.error(request, e)
+                return render(request, 'requerimientos/form.html', {
+                    'form': form, 'formset': formset, 'proyecto': proyecto,
+                    'empresa': empresa,
+                    'titulo': 'Editar Requerimiento', 'req': req,
+                    'numero_global': req.numero_global,
+                    'siguiente_numero': req.numero,
+                    'modo_ajuste': req.es_ajuste,
+                })
             updated = form.save(commit=False)
             if accion == 'enviar' and req.estado in ('BORRADOR', 'SOLICITADO') and tiene(request.user, 'puede_aprobar_requerimientos'):
                 origen = 'solicitud del Almacén' if req.estado == 'SOLICITADO' else 'borrador propio'
@@ -297,6 +394,36 @@ def enviar(request, pk):
     from django.views.decorators.http import require_POST
     req = get_object_or_404(Requerimiento, pk=pk)
     if request.method == 'POST' and req.estado in ('BORRADOR', 'SOLICITADO'):
+        # Validar saldo global antes de pasar a ENVIADO: puede haber otros
+        # REQs enviados/aprobados después de que este se guardó como borrador
+        # que juntos exceden el presupuesto. Modo ajuste queda exento.
+        if not req.es_ajuste:
+            from apps.presupuesto.services import saldo_disponible_insumo, consolidar_por_insumo
+            from apps.presupuesto.models import InsumoPresupuesto
+            pares = [(d.insumo_id, d.cantidad_requerida)
+                     for d in req.detalles.all()
+                     if d.insumo_id and d.cantidad_requerida]
+            pedido = consolidar_por_insumo(pares)
+            insumos_por_id = {ins.pk: ins for ins in
+                              InsumoPresupuesto.objects.filter(pk__in=pedido.keys())}
+            errores = []
+            for insumo_id, cant in pedido.items():
+                ins = insumos_por_id.get(insumo_id)
+                if not ins:
+                    continue
+                disp = saldo_disponible_insumo(ins, excluir_req_pk=req.pk)
+                if cant > disp:
+                    errores.append(
+                        f'"{ins.descripcion}": pediste {cant} pero solo '
+                        f'quedan {disp} {ins.unidad or "und"} disponibles '
+                        f'en el presupuesto. Espera a que logística '
+                        f'apruebe tu solicitud.'
+                    )
+            if errores:
+                for e in errores:
+                    messages.error(request, e)
+                return redirect('requerimientos:detalle', pk=req.pk)
+
         estado_previo = req.estado
         req.estado = 'ENVIADO'
         req.save(update_fields=['estado'])
@@ -386,17 +513,22 @@ def consolidar_vs_atenciones(proyecto):
                 descripcion = ins.descripcion
                 unidad      = ins.unidad or det.unidad
                 tipo        = ins.get_tipo_display() if hasattr(ins, 'get_tipo_display') else ''
-                original    = ins.cantidad_total or Decimal('0')
+                # Presupuestado = original importado + ampliaciones manuales.
+                ampliado    = ins.cantidad_ampliada()
+                original    = (ins.cantidad_total or Decimal('0')) + ampliado
             else:
                 codigo      = det.codigo or '—'
                 descripcion = det.descripcion
                 unidad      = det.unidad
                 tipo        = ''
                 original    = Decimal('0')
+                ampliado    = Decimal('0')
             consolidado[key] = {
                 'codigo': codigo, 'descripcion': descripcion,
                 'unidad': unidad, 'tipo': tipo,
                 'original': original,
+                'ampliado': ampliado,
+                'cantidad_base': (ins.cantidad_total or Decimal('0')) if ins else Decimal('0'),
                 'solicitado': Decimal('0'), 'atendido': Decimal('0'),
                 'observaciones': '',
                 'insumo_id': ins.pk if ins else None,
