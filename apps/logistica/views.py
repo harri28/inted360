@@ -1474,6 +1474,386 @@ def req_insumos_log(request, proyecto_id):
     })
 
 
+@requiere('puede_ver_logistica')
+@proyecto_visible
+def compras_log(request, proyecto_id):
+    """Lista de Órdenes de Compra del proyecto (excluye las eliminadas)."""
+    from django.db.models import Q
+    proyecto = _get_proyecto(proyecto_id)
+    q = (request.GET.get('q') or '').strip()
+    qs = (OrdenCompraLog.objects
+          .filter(proyecto=proyecto, deleted_at__isnull=True)
+          .select_related('proveedor')
+          .prefetch_related('detalles'))
+    if q:
+        qs = qs.filter(Q(numero__icontains=q) |
+                       Q(proveedor__razon_social__icontains=q) |
+                       Q(proveedor__ruc__icontains=q) |
+                       Q(numero_factura__icontains=q))
+    items = []
+    for oc in qs:
+        items.append({
+            'obj':   oc,
+            'items_n': oc.detalles.count(),
+            'total': oc.total(),
+        })
+    return render(request, 'logistica/compras_log.html', {
+        'proyecto': proyecto,
+        'items':    items,
+        'q':        q,
+        'total':    qs.count(),
+        'TIPOS_PAGO_OC': TIPOS_PAGO_OC,
+        'siguiente_numero_oc': _siguiente_numero_oc(proyecto),
+    })
+
+
+def _siguiente_numero_oc(proyecto):
+    """Correlativo anual por proyecto: OC{nnnnn}-{YYYY}."""
+    import datetime
+    anio = datetime.date.today().year
+    sufijo = f'-{anio}'
+    mayor = 0
+    for numero in (OrdenCompraLog.objects
+                   .filter(proyecto=proyecto, numero__endswith=sufijo)
+                   .values_list('numero', flat=True)):
+        try:
+            correlativo = numero.replace(sufijo, '').replace('OC', '')
+            mayor = max(mayor, int(correlativo))
+        except ValueError:
+            continue
+    return f'OC{str(mayor + 1).zfill(5)}{sufijo}'
+
+
+def _saldos_comprables(proyecto):
+    """{insumo_id: Decimal} con lo que queda por comprar =
+    (Σ cantidad_aprobada en REQs revisados) − (Σ cantidades ya en OC del proyecto)."""
+    from decimal import Decimal
+    from django.db.models import Sum
+    from apps.requerimientos.models import DetalleRequerimiento
+
+    estados_ok = ('APROBADO', 'COTIZADO', 'PARCIAL', 'ATENDIDO')
+    aprobados = dict(
+        DetalleRequerimiento.objects
+        .filter(requerimiento__proyecto=proyecto,
+                requerimiento__estado__in=estados_ok,
+                cantidad_aprobada__gt=0,
+                insumo_id__isnull=False)
+        .values('insumo_id')
+        .annotate(s=Sum('cantidad_aprobada'))
+        .values_list('insumo_id', 's')
+    )
+    comprados = dict(
+        DetalleOrdenCompraLog.objects
+        .filter(orden__proyecto=proyecto,
+                orden__deleted_at__isnull=True,
+                insumo_id__isnull=False)
+        .values('insumo_id')
+        .annotate(s=Sum('cantidad'))
+        .values_list('insumo_id', 's')
+    )
+    saldos = {}
+    for ins_id, aprob in aprobados.items():
+        saldo = (aprob or Decimal('0')) - (comprados.get(ins_id) or Decimal('0'))
+        if saldo < 0:
+            saldo = Decimal('0')
+        saldos[ins_id] = saldo
+    return saldos
+
+
+@requiere('puede_ver_logistica')
+@proyecto_visible
+def oc_insumos_buscar_ajax(request, proyecto_id):
+    """GET AJAX: insumos del proyecto con saldo_comprable > 0. El saldo es
+    cantidad_aprobada total − lo ya comprado en OrdenCompraLog previas."""
+    from django.db.models import Q
+    from apps.presupuesto.models import InsumoPresupuesto
+
+    proyecto = _get_proyecto(proyecto_id)
+    q = (request.GET.get('q') or '').strip()
+
+    saldos = _saldos_comprables(proyecto)
+    ids = [ins_id for ins_id, saldo in saldos.items() if saldo > 0]
+    if not ids:
+        return JsonResponse({'items': []})
+
+    qs = InsumoPresupuesto.objects.filter(pk__in=ids)
+    if q:
+        qs = qs.filter(Q(codigo__icontains=q) | Q(descripcion__icontains=q))
+    qs = qs.order_by('codigo', 'descripcion')[:30]
+    return JsonResponse({
+        'items': [{
+            'id':          ins.pk,
+            'codigo':      ins.codigo or '',
+            'descripcion': ins.descripcion or '',
+            'unidad':      ins.unidad or '',
+            'saldo':       str(saldos.get(ins.pk, 0)),
+        } for ins in qs],
+    })
+
+
+@requiere('puede_gestionar_logistica')
+@proyecto_visible
+@require_POST
+def oc_crear_ajax(request, proyecto_id):
+    """Crea una Orden de Compra con sus ítems (POST JSON)."""
+    from decimal import Decimal, InvalidOperation
+    import datetime, json
+    from apps.presupuesto.models import InsumoPresupuesto
+
+    proyecto = _get_proyecto(proyecto_id)
+    try:
+        data = json.loads(request.body or b'{}')
+    except (ValueError, json.JSONDecodeError):
+        return JsonResponse({'ok': False, 'error': 'Payload inválido.'}, status=400)
+
+    prov_id = data.get('proveedor_id') or None
+    proveedor = Proveedor.objects.filter(pk=prov_id).first() if prov_id else None
+    if not proveedor:
+        return JsonResponse({'ok': False, 'error': 'Elige un proveedor.'}, status=400)
+
+    try:
+        fecha = datetime.date.fromisoformat((data.get('fecha_entrega') or '').strip())
+    except ValueError:
+        return JsonResponse({'ok': False, 'error': 'Fecha inválida.'}, status=400)
+
+    tipo_pago = (data.get('tipo_pago') or 'EFECTIVO').upper()
+    if tipo_pago not in dict(TIPOS_PAGO_OC):
+        tipo_pago = 'EFECTIVO'
+    numero_factura = (data.get('numero_factura') or '').strip()[:50]
+    observaciones  = (data.get('observaciones') or '').strip()
+
+    try:
+        costo_envio = Decimal(str(data.get('costo_envio') or '0'))
+    except InvalidOperation:
+        costo_envio = Decimal('0')
+    if costo_envio < 0:
+        costo_envio = Decimal('0')
+
+    items_raw = data.get('items') or []
+    if not items_raw:
+        return JsonResponse({'ok': False, 'error': 'Agrega al menos un ítem.'}, status=400)
+
+    items = []
+    for it in items_raw:
+        try:
+            cant = Decimal(str(it.get('cantidad') or '0'))
+            pu   = Decimal(str(it.get('precio_unitario') or '0'))
+        except InvalidOperation:
+            continue
+        desc = (it.get('descripcion') or '').strip()
+        if cant <= 0 or not desc:
+            continue
+        ins_id = it.get('insumo_id') or None
+        insumo = InsumoPresupuesto.objects.filter(pk=ins_id).first() if ins_id else None
+        items.append({
+            'insumo':      insumo,
+            'descripcion': desc[:400],
+            'unidad':      (it.get('unidad') or '').strip()[:20],
+            'cantidad':    cant,
+            'precio_unitario': pu,
+        })
+    if not items:
+        return JsonResponse({'ok': False, 'error': 'Los ítems enviados no son válidos.'}, status=400)
+
+    # No permitir el mismo insumo repetido en la misma OC.
+    vistos = set()
+    for it in items:
+        if it['insumo']:
+            if it['insumo'].pk in vistos:
+                return JsonResponse({
+                    'ok': False,
+                    'error': f'El insumo "{it["insumo"].descripcion}" aparece más de una vez. '
+                             f'Juntá la cantidad en una sola fila.',
+                }, status=400)
+            vistos.add(it['insumo'].pk)
+
+    # Validar que la cantidad de cada item con insumo asociado no supere el
+    # saldo comprable (aprobada total − ya comprada en otras OC).
+    saldos = _saldos_comprables(proyecto)
+    errores_saldo = []
+    for it in items:
+        if not it['insumo']:
+            continue
+        iid = it['insumo'].pk
+        disponible = saldos.get(iid, Decimal('0'))
+        if it['cantidad'] > disponible:
+            errores_saldo.append(
+                f'"{it["insumo"].descripcion}": querés comprar {it["cantidad"]} pero solo quedan '
+                f'{disponible} aprobadas por comprar.'
+            )
+    if errores_saldo:
+        return JsonResponse({'ok': False, 'error': ' '.join(errores_saldo)}, status=400)
+
+    from django.db import transaction
+    with transaction.atomic():
+        numero = _siguiente_numero_oc(proyecto)
+        oc = OrdenCompraLog.objects.create(
+            proyecto=proyecto,
+            numero=numero,
+            proveedor=proveedor,
+            fecha_entrega=fecha,
+            tipo_pago=tipo_pago,
+            numero_factura=numero_factura,
+            costo_envio=costo_envio,
+            observaciones=observaciones,
+            created_by=request.user,
+        )
+        for it in items:
+            DetalleOrdenCompraLog.objects.create(
+                orden=oc,
+                insumo=it['insumo'],
+                descripcion=it['descripcion'],
+                unidad=it['unidad'],
+                cantidad=it['cantidad'],
+                precio_unitario=it['precio_unitario'],
+            )
+
+    log(request, 'CREAR', 'Logística',
+        f'Orden de compra {oc.numero} creada en {proyecto.codigo} ({proveedor.razon_social})')
+    return JsonResponse({'ok': True, 'id': oc.pk, 'numero': oc.numero})
+
+
+@requiere('puede_ver_logistica')
+@proyecto_visible
+def oc_detalle_ajax(request, proyecto_id, pk):
+    """GET AJAX: datos completos de la OC para mostrar en modal de detalle."""
+    proyecto = _get_proyecto(proyecto_id)
+    try:
+        oc = (OrdenCompraLog.objects
+              .select_related('proveedor', 'created_by')
+              .prefetch_related('detalles')
+              .get(pk=pk, proyecto=proyecto))
+    except OrdenCompraLog.DoesNotExist:
+        return JsonResponse({'ok': False, 'error': 'No encontrada.'}, status=404)
+
+    return JsonResponse({
+        'ok': True,
+        'numero':         oc.numero,
+        'proveedor':      oc.proveedor.razon_social if oc.proveedor else '—',
+        'ruc':            oc.proveedor.ruc if oc.proveedor else '',
+        'fecha_entrega':  oc.fecha_entrega.isoformat() if oc.fecha_entrega else '',
+        'tipo_pago':      oc.get_tipo_pago_display(),
+        'numero_factura': oc.numero_factura,
+        'costo_envio':    str(oc.costo_envio),
+        'observaciones':  oc.observaciones,
+        'created_at':     oc.created_at.strftime('%d/%m/%Y %H:%M'),
+        'created_by':     (oc.created_by.get_full_name() or oc.created_by.username) if oc.created_by else '—',
+        'subtotal':       str(oc.subtotal_items()),
+        'total':          str(oc.total()),
+        'items': [{
+            'codigo':      (d.insumo.codigo if d.insumo else ''),
+            'descripcion': d.descripcion,
+            'unidad':      d.unidad,
+            'cantidad':    str(d.cantidad),
+            'precio_unitario': str(d.precio_unitario),
+            'subtotal':    str(d.subtotal()),
+        } for d in oc.detalles.all()],
+    })
+
+
+@requiere('puede_gestionar_logistica')
+@proyecto_visible
+@require_POST
+def oc_eliminar_ajax(request, proyecto_id, pk):
+    """Soft delete: marca deleted_at. La OC sigue en BD pero sale de la lista
+    activa; su cantidad deja de contar en _saldos_comprables y se puede restaurar
+    desde la pestaña "Compras eliminadas"."""
+    import datetime
+    proyecto = _get_proyecto(proyecto_id)
+    try:
+        oc = OrdenCompraLog.objects.get(pk=pk, proyecto=proyecto, deleted_at__isnull=True)
+    except OrdenCompraLog.DoesNotExist:
+        return JsonResponse({'ok': False, 'error': 'No encontrada.'}, status=404)
+    if oc.guias_remision.exclude(estado='ANULADO').exists():
+        return JsonResponse({
+            'ok': False,
+            'error': 'No se puede eliminar: la orden ya está en una guía de remisión activa.',
+        }, status=400)
+    oc.deleted_at = datetime.datetime.now()
+    oc.deleted_by = request.user if request.user.is_authenticated else None
+    oc.save(update_fields=['deleted_at', 'deleted_by'])
+    log(request, 'ELIMINAR', 'Logística', f'Orden de compra {oc.numero} eliminada de {proyecto.codigo}')
+    return JsonResponse({'ok': True})
+
+
+@require_POST
+@requiere('puede_gestionar_logistica')
+@proyecto_visible
+def oc_restaurar_ajax(request, proyecto_id, pk):
+    """Restaura una OC eliminada (quita deleted_at)."""
+    proyecto = _get_proyecto(proyecto_id)
+    try:
+        oc = OrdenCompraLog.objects.get(pk=pk, proyecto=proyecto, deleted_at__isnull=False)
+    except OrdenCompraLog.DoesNotExist:
+        return JsonResponse({'ok': False, 'error': 'No encontrada.'}, status=404)
+    oc.deleted_at = None
+    oc.deleted_by = None
+    oc.save(update_fields=['deleted_at', 'deleted_by'])
+    log(request, 'EDITAR', 'Logística', f'Orden de compra {oc.numero} restaurada en {proyecto.codigo}')
+    return JsonResponse({'ok': True})
+
+
+@requiere('puede_ver_logistica')
+@proyecto_visible
+def compras_eliminadas_log(request, proyecto_id):
+    """Lista de Órdenes de Compra eliminadas (soft delete) del proyecto."""
+    from django.db.models import Q
+    proyecto = _get_proyecto(proyecto_id)
+    q = (request.GET.get('q') or '').strip()
+    qs = (OrdenCompraLog.objects
+          .filter(proyecto=proyecto, deleted_at__isnull=False)
+          .select_related('proveedor', 'deleted_by')
+          .prefetch_related('detalles')
+          .order_by('-deleted_at'))
+    if q:
+        qs = qs.filter(Q(numero__icontains=q) |
+                       Q(proveedor__razon_social__icontains=q) |
+                       Q(proveedor__ruc__icontains=q) |
+                       Q(numero_factura__icontains=q))
+    items = []
+    for oc in qs:
+        items.append({
+            'obj':   oc,
+            'items_n': oc.detalles.count(),
+            'total': oc.total(),
+        })
+    return render(request, 'logistica/compras_eliminadas_log.html', {
+        'proyecto': proyecto,
+        'items':    items,
+        'q':        q,
+        'total':    qs.count(),
+    })
+
+
+@requiere('puede_ver_logistica')
+@proyecto_visible
+def proveedores_log(request, proyecto_id):
+    """Catálogo global de proveedores — lista con filtros."""
+    from django.db.models import Q
+
+    proyecto = _get_proyecto(proyecto_id)
+    q      = (request.GET.get('q') or '').strip()
+    estado = (request.GET.get('estado') or '').strip()
+
+    qs = Proveedor.objects.all()
+    if q:
+        qs = qs.filter(Q(razon_social__icontains=q) | Q(ruc__icontains=q))
+    if estado == 'activos':
+        qs = qs.filter(activo=True)
+    elif estado == 'inactivos':
+        qs = qs.filter(activo=False)
+
+    items = [{'obj': p} for p in qs]
+
+    return render(request, 'logistica/proveedores_log.html', {
+        'proyecto': proyecto,
+        'items':    items,
+        'q':        q,
+        'estado':   estado,
+        'total':    qs.count(),
+    })
+
+
 def _parse_json(request):
     import json
     try:
@@ -1558,6 +1938,56 @@ def proveedor_guardar_ajax(request, proyecto_id, pk=None):
     prov.fecha_inicio_actividades = fecha_inicio_actividades
     prov.save()
     return JsonResponse({'ok': True, 'id': prov.pk})
+
+
+@requiere('puede_ver_logistica')
+@proyecto_visible
+def proveedor_detalle_ajax(request, proyecto_id, pk):
+    """GET AJAX: datos del proveedor para precargar el modal de edición."""
+    try:
+        p = Proveedor.objects.get(pk=pk)
+    except Proveedor.DoesNotExist:
+        return JsonResponse({'ok': False, 'error': 'Proveedor no encontrado.'}, status=404)
+    return JsonResponse({
+        'ok': True,
+        'proveedor': {
+            'id': p.pk, 'ruc': p.ruc, 'razon_social': p.razon_social,
+            'nombre_comercial': p.nombre_comercial, 'telefono': p.telefono,
+            'email': p.email, 'persona_contacto': p.persona_contacto,
+            'direccion': p.direccion, 'referencia': p.referencia, 'activo': p.activo,
+            'estado_sunat':             p.estado_sunat,
+            'condicion_sunat':          p.condicion_sunat,
+            'tipo_contribuyente':       p.tipo_contribuyente,
+            'fecha_inicio_actividades': p.fecha_inicio_actividades,
+        },
+    })
+
+
+@requiere('puede_ver_logistica')
+@proyecto_visible
+@require_POST
+def proveedor_toggle_ajax(request, proyecto_id, pk):
+    """POST AJAX: activa/desactiva un proveedor (no se elimina)."""
+    try:
+        p = Proveedor.objects.get(pk=pk)
+    except Proveedor.DoesNotExist:
+        return JsonResponse({'ok': False, 'error': 'Proveedor no encontrado.'}, status=404)
+    p.activo = not p.activo
+    p.save(update_fields=['activo'])
+    return JsonResponse({'ok': True, 'activo': p.activo})
+
+
+@requiere('puede_ver_logistica')
+@proyecto_visible
+@require_POST
+def proveedor_eliminar_ajax(request, proyecto_id, pk):
+    """POST AJAX: borra un proveedor."""
+    try:
+        p = Proveedor.objects.get(pk=pk)
+    except Proveedor.DoesNotExist:
+        return JsonResponse({'ok': False, 'error': 'Proveedor no encontrado.'}, status=404)
+    p.delete()
+    return JsonResponse({'ok': True})
 
 
 @requiere('puede_gestionar_ctrl_maq_log')
