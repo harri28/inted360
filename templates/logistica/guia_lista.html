@@ -10,9 +10,11 @@
 {% block content %}
 <div class="page-header d-flex justify-content-between align-items-center">
   <h4><i class="bi bi-send me-2" style="color:#2563eb"></i>Guías de Remisión</h4>
-  <a href="{% url 'logistica:guia_crear' proyecto.pk %}" class="btn btn-primary btn-sm">
+  {% if permisos.puede_gestionar_logistica %}
+  <button type="button" class="btn btn-primary btn-sm" data-bs-toggle="modal" data-bs-target="#modal-guia">
     <i class="bi bi-plus-lg me-1"></i>Nueva Guía
-  </a>
+  </button>
+  {% endif %}
 </div>
 
 <div class="card">
@@ -27,8 +29,8 @@
           <th>Origen</th>
           <th>Destino</th>
           <th>Transportista / Placa</th>
-          <th class="text-center">Estado</th>
-          <th class="text-center" style="width:55px">PDF</th>
+          <th>Estado</th>
+          <th class="text-center" style="width:70px">Imprimir</th>
         </tr>
       </thead>
       <tbody>
@@ -56,17 +58,17 @@
             {{ g.transportista.razon_social|default:"—" }}
             {% if g.placa %}<br><code style="font-size:.7rem">{{ g.placa }}</code>{% endif %}
           </td>
-          <td class="text-center">
+          <td>
             {% with b=g.estado_badge %}
             <span class="badge bg-{{ b.0 }}"><i class="bi {{ b.1 }} me-1"></i>{{ g.get_estado_display }}</span>
             {% endwith %}
           </td>
           <td class="text-center">
             {% if g.estado != 'PENDIENTE' %}
-            <a href="{% url 'logistica:guia_imprimir' g.pk %}" target="_blank"
-               title="Ver PDF" style="color:#2563eb;font-size:1.1rem;line-height:1"
-               onclick="event.stopPropagation()">
-              <i class="bi bi-journal-text"></i>
+            <a href="#" title="Imprimir guía"
+               style="color:#2563eb;font-size:1.1rem;line-height:1"
+               onclick="event.stopPropagation(); event.preventDefault(); imprimirGuia({{ g.pk }})">
+              <i class="bi bi-printer"></i>
             </a>
             {% endif %}
           </td>
@@ -74,7 +76,7 @@
         {% empty %}
         <tr>
           <td colspan="9" class="text-center py-4 text-muted">
-            No hay guías registradas todavía. Generá una desde una cotización aprobada.
+            No hay guías registradas todavía. Genera una desde "Nueva Guía".
           </td>
         </tr>
         {% endfor %}
@@ -82,4 +84,525 @@
     </table>
   </div>
 </div>
+
+<script>
+// Abre el diálogo de impresión del navegador cargando la guía en un iframe
+// oculto. Sin saltar a otra pestaña y sin bloqueo de popup.
+function imprimirGuia(pk) {
+  const url = '/logistica/guia/' + pk + '/imprimir/';
+  let iframe = document.getElementById('g-print-frame');
+  if (iframe) iframe.remove();
+  iframe = document.createElement('iframe');
+  iframe.id = 'g-print-frame';
+  iframe.style.cssText = 'position:fixed;right:0;bottom:0;width:0;height:0;border:0;visibility:hidden';
+  iframe.src = url;
+  iframe.addEventListener('load', () => {
+    try {
+      iframe.contentWindow.focus();
+      iframe.contentWindow.print();
+    } catch (e) {
+      // Fallback: abrir en nueva pestaña
+      window.open(url, '_blank');
+    }
+  });
+  document.body.appendChild(iframe);
+}
+</script>
+
+{# ───────────── Modal: Nueva Guía de Remisión ───────────── #}
+<div class="modal fade" id="modal-guia" tabindex="-1" aria-hidden="true">
+  <div class="modal-dialog modal-xl modal-dialog-scrollable">
+    <div class="modal-content">
+      <div class="modal-header py-2 d-flex align-items-center gap-3">
+        <h6 class="modal-title mb-0" style="font-size:1rem">
+          <i class="bi bi-send me-2" style="color:#4f46e5"></i>Nueva Guía de Remisión
+        </h6>
+        <span class="badge" style="background:#eff6ff;color:#1d4ed8;font-size:.82rem;padding:.4em .7em">
+          N° <strong>{{ siguiente_numero_guia }}</strong>
+        </span>
+        <button type="button" class="btn-close btn-sm ms-auto" data-bs-dismiss="modal"></button>
+      </div>
+      <div class="modal-body">
+        <form id="form-guia" class="form-compact">
+          {% csrf_token %}
+
+          {# Fila principal: N° de OC + fechas #}
+          <div class="row g-3 align-items-start">
+            <div class="col-md-7">
+              <label class="form-label">N° de Orden de Compra *</label>
+              <input type="text" id="g-oc-search" class="form-control form-control-sm" autocomplete="off"
+                     placeholder="Buscar orden de compra por N° o proveedor...">
+              <div id="g-oc-dropdown" style="display:none;margin-top:.25rem;background:#fff;border:1px solid #dee2e6;border-radius:6px;max-height:240px;overflow-y:auto;box-shadow:0 2px 8px rgba(0,0,0,.08);position:absolute;z-index:1080;width:calc(100% - 1.5rem)"></div>
+              <div id="g-oc-chips" class="d-flex flex-wrap gap-2 mt-2"></div>
+              <div id="g-oc-hidden"></div>
+            </div>
+            <div class="col-md-2">
+              <label class="form-label">Fecha emisión</label>
+              <div class="form-control form-control-sm" style="background:#f8fafc" id="g-fecha-emision">{% now "d/m/Y" %}</div>
+            </div>
+            <div class="col-md-3">
+              <label class="form-label">Fecha traslado *</label>
+              <input type="date" id="g-fecha-traslado" name="fecha_traslado" class="form-control form-control-sm" required>
+            </div>
+          </div>
+
+          {# Datos del traslado #}
+          <div class="row g-3 mt-1">
+            <div class="col-md-4">
+              <label class="form-label">Motivo del Traslado</label>
+              <select id="g-motivo" name="motivo" class="form-select form-select-sm">
+                {% for val, lbl in MOTIVOS_TRASLADO %}
+                <option value="{{ val }}">{{ lbl }}</option>
+                {% endfor %}
+              </select>
+              <input type="text" id="g-motivo-otro" name="motivo_otro" class="form-control form-control-sm mt-2" placeholder="Especificar otro motivo..." style="display:none">
+            </div>
+            <div class="col-md-2">
+              <label class="form-label">Peso (kg)</label>
+              <input type="number" step="0.01" id="g-peso" name="peso_kg" class="form-control form-control-sm">
+            </div>
+            <div class="col-md-3">
+              <label class="form-label">Punto de Partida *</label>
+              <input type="text" id="g-origen" name="origen" class="form-control form-control-sm" placeholder="Almacén central..." required>
+            </div>
+            <div class="col-md-3">
+              <label class="form-label">Punto de Llegada *</label>
+              <input type="text" id="g-destino" name="destino" class="form-control form-control-sm" placeholder="Obra / destino" required>
+            </div>
+          </div>
+
+          {# Transporte #}
+          <div class="row g-3 mt-1">
+            <div class="col-md-5">
+              <label class="form-label">Transportista</label>
+              <input type="text" id="g-conductor" name="conductor" class="form-control form-control-sm">
+            </div>
+            <div class="col-md-4">
+              <label class="form-label">Placa</label>
+              <input type="text" id="g-placa" name="placa" class="form-control form-control-sm">
+            </div>
+            <div class="col-md-3">
+              <label class="form-label">N° Licencia</label>
+              <input type="text" id="g-licencia" name="licencia" class="form-control form-control-sm">
+            </div>
+          </div>
+
+          {# Detector de insumos duplicados #}
+          <div id="g-dup-alert" class="mt-2" style="display:none">
+            <div class="d-flex align-items-center justify-content-between gap-2 py-2 px-3"
+                 style="background:#fef9c3;border:1px solid #fde047;border-radius:6px">
+              <div style="font-size:.85rem;color:#854d0e">
+                <i class="bi bi-lightbulb me-1"></i>
+                <strong>Se ha detectado insumos iguales</strong>
+                <span class="text-muted ms-1" id="g-dup-count" style="font-size:.78rem"></span>
+              </div>
+              <div class="d-flex gap-2">
+                <button type="button" id="g-btn-unir" class="btn btn-sm btn-warning">
+                  <i class="bi bi-arrows-collapse me-1"></i>Unir insumos
+                </button>
+                <button type="button" id="g-btn-revertir" class="btn btn-sm btn-outline-secondary" style="display:none">
+                  <i class="bi bi-arrow-counterclockwise me-1"></i>Revertir
+                </button>
+              </div>
+            </div>
+          </div>
+          <input type="hidden" name="unir_duplicados" id="g-unir-hidden" value="0">
+
+          {# Bienes a trasladar #}
+          <div class="card mt-3" id="g-card-bienes" style="display:none">
+            <div class="card-header py-2" style="background:#f8fafc;font-size:.82rem;font-weight:700">
+              <i class="bi bi-boxes me-1"></i> Bienes a Trasladar
+            </div>
+            <div class="card-body p-0">
+              <table class="table table-sm mb-0" id="g-tabla-bienes">
+                <thead style="background:#f8fafc">
+                  <tr>
+                    <th style="width:70px;padding-right:0" class="text-center">Código</th>
+                    <th style="padding-left:.35rem">Descripción</th>
+                    <th style="width:12%">Unidad</th>
+                    <th style="width:14%" class="text-end">Cantidad</th>
+                  </tr>
+                </thead>
+                <tbody></tbody>
+              </table>
+            </div>
+          </div>
+
+          {# Observaciones #}
+          <div class="mt-3">
+            <label class="form-label">Observaciones</label>
+            <textarea id="g-obs" name="observaciones" class="form-control form-control-sm" rows="2"></textarea>
+          </div>
+
+          <div id="g-err" class="alert alert-danger py-2 mt-3" style="display:none;font-size:.85rem"></div>
+        </form>
+      </div>
+      <div class="modal-footer py-2">
+        <button type="button" class="btn btn-outline-secondary btn-sm" data-bs-dismiss="modal">Cancelar</button>
+        <button type="button" class="btn btn-primary btn-sm" id="btn-guia-guardar">
+          <i class="bi bi-check-lg me-1"></i>Guardar y generar guía
+        </button>
+      </div>
+    </div>
+  </div>
+</div>
+
+{{ ocs_data|json_script:"g-oc-data" }}
+<script>
+// Click handler del botón Guardar: se registra FUERA de la IIFE grande para
+// que no dependa de que esa IIFE termine sin errores.
+(function registrarGuardar(){
+  const URL_CREAR = "{% url 'logistica:guia_crear_ajax' proyecto.pk %}";
+  function getCsrf() {
+    const m = document.cookie.match(/csrftoken=([^;]+)/);
+    return m ? decodeURIComponent(m[1]) : '';
+  }
+  const btn = document.getElementById('btn-guia-guardar');
+  if (!btn) { console.error('[guia] btn-guia-guardar no existe en el DOM'); return; }
+
+  // Muestra un mensaje de error dentro del modal (nunca con window.alert).
+  function mostrarErrorGuia(msg) {
+    const modalBody = document.querySelector('#modal-guia .modal-body');
+    if (!modalBody) { console.error('[guia]', msg); return; }
+    let box = document.getElementById('g-err');
+    if (!box) {
+      box = document.createElement('div');
+      box.id = 'g-err';
+      box.className = 'alert alert-danger py-2 mt-3';
+      box.style.fontSize = '.85rem';
+      modalBody.appendChild(box);
+    } else {
+      // Si existe pero está escondido dentro del form, lo movemos al final del
+      // modal-body para que siempre se vea arriba del footer.
+      if (box.parentNode !== modalBody) modalBody.appendChild(box);
+    }
+    box.textContent = msg;
+    box.style.display = '';
+    box.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  }
+  function limpiarErrorGuia() {
+    const box = document.getElementById('g-err');
+    if (box) { box.style.display = 'none'; box.textContent = ''; }
+  }
+
+  btn.addEventListener('click', function(ev){
+    try {
+      ev.preventDefault();
+      limpiarErrorGuia();
+      const form = document.getElementById('form-guia');
+      if (!form) { mostrarErrorGuia('Form no encontrado.'); return; }
+      const fd = new FormData(form);
+      if (!fd.getAll('ocs').length) {
+        mostrarErrorGuia('Selecciona al menos una orden de compra.');
+        return;
+      }
+      btn.disabled = true;
+      fetch(URL_CREAR, {
+        method: 'POST',
+        headers: { 'X-CSRFToken': getCsrf(), 'X-Requested-With': 'XMLHttpRequest' },
+        body: fd,
+      })
+      .then(r => r.json())
+      .then(d => {
+        if (d.ok) { window.location.href = d.url; return; }
+        mostrarErrorGuia(d.error || 'Error al generar la guía.');
+        btn.disabled = false;
+      })
+      .catch(e => {
+        mostrarErrorGuia('Error de red: ' + e.message);
+        btn.disabled = false;
+      });
+    } catch (ex) {
+      console.error('[guia] click handler threw:', ex);
+      mostrarErrorGuia('Error inesperado: ' + ex.message);
+      btn.disabled = false;
+    }
+  });
+})();
+
+(function(){
+  const URL_CREAR = "{% url 'logistica:guia_crear_ajax' proyecto.pk %}";
+  function getCsrf() {
+    const m = document.cookie.match(/csrftoken=([^;]+)/);
+    return m ? decodeURIComponent(m[1]) : '';
+  }
+
+  const data = JSON.parse(document.getElementById('g-oc-data').textContent);
+  let seleccion = [];
+  let unirMode = false;
+  const inp = document.getElementById('g-oc-search');
+  const dropdown = document.getElementById('g-oc-dropdown');
+  const chips = document.getElementById('g-oc-chips');
+  const hidden = document.getElementById('g-oc-hidden');
+  const card = document.getElementById('g-card-bienes');
+  const tbody = document.querySelector('#g-tabla-bienes tbody');
+  const motivoSel = document.getElementById('g-motivo');
+  const motivoOtro = document.getElementById('g-motivo-otro');
+  const dupAlert = document.getElementById('g-dup-alert');
+  const dupCount = document.getElementById('g-dup-count');
+  const btnUnir = document.getElementById('g-btn-unir');
+  const btnRevertir = document.getElementById('g-btn-revertir');
+  const unirHidden = document.getElementById('g-unir-hidden');
+
+  function el(tag, props, texto) {
+    const e = document.createElement(tag);
+    Object.keys(props || {}).forEach(k => {
+      if (k === 'style') e.style.cssText = props[k]; else e.setAttribute(k, props[k]);
+    });
+    if (texto !== undefined) e.textContent = texto;
+    return e;
+  }
+  function porPk(pk) { return data.find(oc => oc.pk === pk); }
+
+  function normCodigo(it) { return (it.codigo || '').trim().toLowerCase(); }
+  function normNombre(it) { return (it.descripcion || '').trim().toLowerCase(); }
+
+  // clave SOLO para el conteo de duplicados: dos ítems son iguales si
+  // comparten código (no vacío), o si comparten nombre.
+  function claveItem(it) {
+    const cod = normCodigo(it);
+    if (cod) return 'c:' + cod;
+    return 'n:' + normNombre(it);
+  }
+
+  // Agrupación real para la vista fusionada: dos pasadas.
+  //  1) agrupa por código (solo ítems con código no vacío).
+  //  2) para los ítems restantes (sin código o con código único), agrupa por nombre.
+  // El código nunca se concatena ni se suma: se hereda del primer ítem del grupo.
+  function construirItems() {
+    const expandidos = [];  // {it, ocNumero}
+    seleccion.forEach(pk => {
+      const oc = porPk(pk);
+      if (!oc) return;
+      oc.items.forEach(it => expandidos.push({ it, ocNumero: oc.numero }));
+    });
+
+    const grupos = [];        // lista de {descripcion, codigo, unidad, cantidad, ocNumeros:Set}
+    const porCodigo = new Map();  // cod → index en grupos
+    const porNombre = new Map();  // nombre → index en grupos
+
+    function nuevoGrupo(e) {
+      const g = {
+        descripcion: e.it.descripcion,
+        codigo: e.it.codigo || '',
+        unidad: e.it.unidad || '',
+        cantidad: 0,
+        ocNumeros: new Set(),
+        count: 0,
+      };
+      grupos.push(g);
+      return g;
+    }
+    function sumarEn(g, e) {
+      g.cantidad += parseFloat(e.it.cantidad) || 0;
+      g.ocNumeros.add(e.ocNumero);
+      g.count += 1;
+    }
+
+    // Pasada 1: agrupar por código (si existe)
+    expandidos.forEach(e => {
+      const cod = normCodigo(e.it);
+      if (!cod) return;
+      if (porCodigo.has(cod)) {
+        sumarEn(grupos[porCodigo.get(cod)], e);
+      } else {
+        const g = nuevoGrupo(e);
+        sumarEn(g, e);
+        porCodigo.set(cod, grupos.length - 1);
+        porNombre.set(normNombre(e.it), grupos.length - 1);
+      }
+    });
+
+    // Pasada 2: items sin código → agrupar por nombre; si el nombre ya existe en
+    // un grupo (con o sin código), se adjunta ahí.
+    expandidos.forEach(e => {
+      if (normCodigo(e.it)) return;  // ya procesado arriba
+      const nom = normNombre(e.it);
+      if (porNombre.has(nom)) {
+        sumarEn(grupos[porNombre.get(nom)], e);
+      } else {
+        const g = nuevoGrupo(e);
+        sumarEn(g, e);
+        porNombre.set(nom, grupos.length - 1);
+      }
+    });
+
+    return { expandidos, grupos };
+  }
+
+  function formatCant(n) {
+    // Redondea a 3 decimales y usa parseFloat para quitar ceros sobrantes
+    // SIN tocar los dígitos enteros (evita que "200" quede como "2").
+    return parseFloat((Math.round(n * 1000) / 1000).toFixed(3)).toString();
+  }
+
+  function pintarSeleccion() {
+    chips.innerHTML = '';
+    hidden.innerHTML = '';
+    tbody.innerHTML = '';
+    seleccion.forEach(pk => {
+      const oc = porPk(pk);
+      if (!oc) return;
+      const chip = el('span', { 'class': 'badge bg-primary d-inline-flex align-items-center gap-1', style: 'font-size:.78rem;padding:.4em .6em' }, oc.numero + (oc.proveedor ? ' · ' + oc.proveedor : ''));
+      const x = el('button', { type: 'button', 'class': 'btn-close btn-close-white', style: 'font-size:.6rem', 'aria-label': 'Quitar' });
+      x.addEventListener('click', () => quitar(pk));
+      chip.appendChild(x);
+      chips.appendChild(chip);
+      hidden.appendChild(el('input', { type: 'hidden', name: 'ocs', value: pk }));
+    });
+
+    const { expandidos, grupos } = construirItems();
+
+    // Grupos con más de un ítem = duplicados detectados
+    let dupKeys = 0;
+    grupos.forEach(g => { if (g.count > 1) dupKeys++; });
+
+    if (dupKeys > 0) {
+      dupAlert.style.display = '';
+      dupCount.textContent = '(' + dupKeys + ' insumo' + (dupKeys === 1 ? '' : 's') + ' repetido' + (dupKeys === 1 ? '' : 's') + ')';
+    } else {
+      dupAlert.style.display = 'none';
+      if (unirMode) { unirMode = false; unirHidden.value = '0'; btnUnir.style.display = ''; btnRevertir.style.display = 'none'; }
+    }
+
+    function tdCod(cod) {
+      const td = el('td', { 'class': 'text-center', style: 'padding-right:0' });
+      if (cod) {
+        td.appendChild(el('code', {
+          style: 'background:#eff6ff;color:#1d4ed8;padding:.2em .5em;border-radius:4px;font-size:.74rem;font-weight:600'
+        }, cod));
+      } else {
+        td.textContent = '—';
+        td.style.color = '#9ca3af';
+      }
+      return td;
+    }
+
+    if (unirMode) {
+      // Pintar agrupado (un row por grupo)
+      grupos.forEach(g => {
+        const tr = el('tr');
+        tr.appendChild(tdCod(g.codigo));
+        const tdDesc = el('td', { style: 'font-size:.83rem;padding-left:.35rem' }, g.descripcion);
+        const sub = el('div', { style: 'font-size:.7rem;color:#6b7280' },
+          [...g.ocNumeros].join(' + ') + (g.ocNumeros.size > 1 ? ' · fusionado' : ''));
+        tdDesc.appendChild(sub);
+        tr.appendChild(tdDesc);
+        tr.appendChild(el('td', { style: 'font-size:.82rem;color:#6b7280' }, g.unidad || '—'));
+        tr.appendChild(el('td', { 'class': 'text-end fw-semibold', style: 'font-size:.83rem;color:#1d4ed8' }, formatCant(g.cantidad)));
+        tbody.appendChild(tr);
+      });
+    } else {
+      // Pintar expandido (un row por ítem de OC)
+      expandidos.forEach(e => {
+        const tr = el('tr');
+        tr.appendChild(tdCod(e.it.codigo));
+        const tdDesc = el('td', { style: 'font-size:.83rem;padding-left:.35rem' }, e.it.descripcion);
+        tdDesc.appendChild(el('div', { style: 'font-size:.7rem;color:#6b7280' }, e.ocNumero));
+        tr.appendChild(tdDesc);
+        tr.appendChild(el('td', { style: 'font-size:.82rem;color:#6b7280' }, e.it.unidad || '—'));
+        tr.appendChild(el('td', { 'class': 'text-end fw-semibold', style: 'font-size:.83rem' }, e.it.cantidad));
+        tbody.appendChild(tr);
+      });
+    }
+    card.style.display = seleccion.length ? '' : 'none';
+  }
+
+  btnUnir.addEventListener('click', () => {
+    unirMode = true;
+    unirHidden.value = '1';
+    btnUnir.style.display = 'none';
+    btnRevertir.style.display = '';
+    pintarSeleccion();
+  });
+  btnRevertir.addEventListener('click', () => {
+    unirMode = false;
+    unirHidden.value = '0';
+    btnUnir.style.display = '';
+    btnRevertir.style.display = 'none';
+    pintarSeleccion();
+  });
+
+  function agregar(pk) {
+    if (seleccion.indexOf(pk) === -1) seleccion.push(pk);
+    inp.value = '';
+    dropdown.style.display = 'none';
+    pintarSeleccion();
+  }
+  function quitar(pk) {
+    seleccion = seleccion.filter(x => x !== pk);
+    pintarSeleccion();
+  }
+
+  function pintarLista() {
+    const q = inp.value.trim().toLowerCase();
+    const lista = data.filter(oc => {
+      if (seleccion.indexOf(oc.pk) !== -1) return false;
+      return !q || (oc.numero + ' ' + oc.proveedor).toLowerCase().indexOf(q) !== -1;
+    });
+    dropdown.innerHTML = '';
+    if (!lista.length) {
+      dropdown.appendChild(el('div', { style: 'padding:10px 14px;font-size:.8rem;color:#9ca3af' },
+        data.length ? 'Sin coincidencias' : 'No hay órdenes de compra disponibles'));
+    } else {
+      lista.forEach(oc => {
+        const op = el('div', { style: 'padding:8px 14px;cursor:pointer;border-bottom:1px solid #f3f4f6;font-size:.82rem' });
+        op.appendChild(el('strong', { style: 'color:#2563eb' }, oc.numero));
+        op.appendChild(el('span', { style: 'color:#6b7280;margin-left:.5rem' },
+          (oc.proveedor || '—') + ' · ' + oc.items.length + ' ítem' + (oc.items.length === 1 ? '' : 's')));
+        op.addEventListener('mouseover', () => { op.style.background = '#eff6ff'; });
+        op.addEventListener('mouseout', () => { op.style.background = ''; });
+        op.addEventListener('click', () => agregar(oc.pk));
+        dropdown.appendChild(op);
+      });
+    }
+    dropdown.style.display = 'block';
+  }
+
+  inp.addEventListener('focus', pintarLista);
+  inp.addEventListener('input', pintarLista);
+  document.addEventListener('click', e => {
+    if (!inp.contains(e.target) && !dropdown.contains(e.target)) dropdown.style.display = 'none';
+  });
+
+  motivoSel.addEventListener('change', () => {
+    motivoOtro.style.display = motivoSel.value === 'OTRO' ? '' : 'none';
+  });
+
+  // Reset del modal al cerrarse: la próxima vez que se abra no debe mostrar
+  // selección ni ítems de la sesión anterior.
+  function resetModal() {
+    try {
+      seleccion = [];
+      unirMode = false;
+      if (unirHidden)   unirHidden.value = '0';
+      if (btnUnir)      btnUnir.style.display = '';
+      if (btnRevertir)  btnRevertir.style.display = 'none';
+      if (dupAlert)     dupAlert.style.display = 'none';
+      if (dropdown)     dropdown.style.display = 'none';
+      if (inp)          inp.value = '';
+      const form = document.getElementById('form-guia');
+      if (form) form.reset();
+      if (motivoOtro)   motivoOtro.style.display = 'none';
+      pintarSeleccion();
+      const err = document.getElementById('g-err');
+      if (err) err.style.display = 'none';
+    } catch (ex) {
+      console.error('[guia] resetModal threw:', ex);
+    }
+  }
+
+  const modalEl = document.getElementById('modal-guia');
+  if (modalEl) {
+    modalEl.addEventListener('shown.bs.modal', () => {
+      const ft = document.getElementById('g-fecha-traslado');
+      if (!ft.value) ft.value = new Date().toISOString().slice(0, 10);
+    });
+    modalEl.addEventListener('hidden.bs.modal', resetModal);
+  }
+
+  // (El click handler de "Guardar y generar guía" vive en la IIFE anterior
+  //  registrarGuardar() para no depender del éxito de esta IIFE.)
+})();
+</script>
 {% endblock %}

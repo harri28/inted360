@@ -77,9 +77,27 @@ def guia_lista(request, proyecto_id):
     proyecto = _get_proyecto(proyecto_id)
     qs = (GuiaRemision.objects.filter(proyecto=proyecto)
           .select_related('transportista', 'requerimiento'))
+
+    # Datos para el modal "Nueva Guía"
+    ocs_data = [{
+        'pk': oc.pk,
+        'numero': oc.numero,
+        'proveedor': (oc.proveedor.razon_social if oc.proveedor_id else '') or '',
+        'items': [{
+            'codigo': (d.insumo.codigo if d.insumo_id and d.insumo.codigo else '') or '',
+            'insumo_id': d.insumo_id,
+            'descripcion': _descripcion_item(d),
+            'unidad': _unidad_item(d),
+            'cantidad': '{:f}'.format(d.cantidad.quantize(Decimal('0.001')).normalize()),
+        } for d in oc.detalles.all()],
+    } for oc in _ocs_disponibles(proyecto)]
+
     return render(request, 'logistica/guia_lista.html', {
         'proyecto': proyecto,
         'guias':    qs,
+        'siguiente_numero_guia': _siguiente_numero_guia(proyecto),
+        'ocs_data': ocs_data,
+        'MOTIVOS_TRASLADO': MOTIVOS_TRASLADO,
     })
 
 
@@ -105,18 +123,20 @@ def _registrar_entrada_almacen(guia, proyecto):
 
 
 def _siguiente_numero_guia(proyecto):
-    """Siguiente correlativo de guía del proyecto: GR-{año}-{nnn}."""
+    """Correlativo anual por proyecto: GR{nnnnn}-{YYYY}."""
     import datetime
-    prefijo = f'GR-{datetime.date.today().year}-'
+    anio = datetime.date.today().year
+    sufijo = f'-{anio}'
     mayor = 0
     for numero in (GuiaRemision.objects
-                   .filter(proyecto=proyecto, numero__startswith=prefijo)
+                   .filter(proyecto=proyecto, numero__endswith=sufijo)
                    .values_list('numero', flat=True)):
         try:
-            mayor = max(mayor, int(numero.replace(prefijo, '')))
+            correlativo = numero.replace(sufijo, '').replace('GR', '').replace('RG', '')
+            mayor = max(mayor, int(correlativo))
         except ValueError:
             continue
-    return f'{prefijo}{str(mayor + 1).zfill(3)}'
+    return f'GR{str(mayor + 1).zfill(5)}{sufijo}'
 
 
 def _cotizaciones_disponibles(proyecto):
@@ -128,6 +148,18 @@ def _cotizaciones_disponibles(proyecto):
             .select_related('requerimiento_origen')
             .prefetch_related('detalles__insumo')
             .order_by('-fecha', '-pk'))
+
+
+def _ocs_disponibles(proyecto):
+    """Órdenes de Compra del proyecto que aún no viajan en una guía activa.
+    Excluye OCs eliminadas (soft delete)."""
+    from apps.logistica.models import OrdenCompraLog
+    return (OrdenCompraLog.objects
+            .filter(proyecto=proyecto, deleted_at__isnull=True)
+            .exclude(guias_remision__estado__in=ESTADOS_GUIA_ACTIVA)
+            .select_related('proveedor')
+            .prefetch_related('detalles__insumo')
+            .order_by('-created_at', '-pk'))
 
 
 def _descripcion_item(d):
@@ -158,11 +190,101 @@ def _despachar_cotizaciones(guia, cotizaciones):
         ins.save(update_fields=['cantidad'])
 
 
+def _despachar_ocs(guia, ocs, unir_duplicados=False):
+    """Copia los ítems de las Órdenes de Compra a la guía y descuenta el stock en
+    obra (InsumoPresupuesto.cantidad) por la cantidad de cada ítem. Nunca baja de
+    cero. Si unir_duplicados=True, los ítems se fusionan: primero por código de
+    insumo (si existe), y si los códigos no coinciden, por descripción."""
+    from apps.presupuesto.models import InsumoPresupuesto
+    descuentos = {}
+    if unir_duplicados:
+        # Aplanar ítems en el mismo orden que el frontend
+        items = []
+        for oc in ocs:
+            for d in oc.detalles.all():
+                items.append({
+                    'codigo': (d.insumo.codigo if d.insumo_id and d.insumo.codigo else '').strip().lower(),
+                    'nombre': _descripcion_item(d).strip().lower(),
+                    'descripcion': _descripcion_item(d),
+                    'unidad': _unidad_item(d),
+                    'cantidad': d.cantidad,
+                    'insumo_id': d.insumo_id,
+                })
+
+        grupos = []
+        por_codigo = {}  # cod → index en grupos
+        por_nombre = {}  # nombre → index en grupos
+
+        def nuevo_grupo(it):
+            grupos.append({
+                'descripcion': it['descripcion'],
+                'unidad': it['unidad'],
+                'cantidad': Decimal('0'),
+            })
+            return len(grupos) - 1
+
+        # Pasada 1: por código
+        for it in items:
+            cod = it['codigo']
+            if not cod:
+                continue
+            if cod in por_codigo:
+                grupos[por_codigo[cod]]['cantidad'] += it['cantidad']
+            else:
+                idx = nuevo_grupo(it)
+                grupos[idx]['cantidad'] += it['cantidad']
+                por_codigo[cod] = idx
+                por_nombre[it['nombre']] = idx
+            if it['insumo_id']:
+                descuentos[it['insumo_id']] = descuentos.get(it['insumo_id'], Decimal('0')) + it['cantidad']
+
+        # Pasada 2: por nombre (solo ítems sin código)
+        for it in items:
+            if it['codigo']:
+                continue
+            nom = it['nombre']
+            if nom in por_nombre:
+                grupos[por_nombre[nom]]['cantidad'] += it['cantidad']
+            else:
+                idx = nuevo_grupo(it)
+                grupos[idx]['cantidad'] += it['cantidad']
+                por_nombre[nom] = idx
+            if it['insumo_id']:
+                descuentos[it['insumo_id']] = descuentos.get(it['insumo_id'], Decimal('0')) + it['cantidad']
+
+        for g in grupos:
+            DetalleGuia.objects.create(
+                guia=guia,
+                descripcion=g['descripcion'],
+                unidad=g['unidad'],
+                cantidad=g['cantidad'].quantize(Decimal('0.001')),
+            )
+    else:
+        for oc in ocs:
+            for d in oc.detalles.all():
+                DetalleGuia.objects.create(
+                    guia=guia,
+                    descripcion=_descripcion_item(d),
+                    unidad=_unidad_item(d),
+                    cantidad=d.cantidad.quantize(Decimal('0.001')),
+                )
+                if d.insumo_id:
+                    descuentos[d.insumo_id] = descuentos.get(d.insumo_id, Decimal('0')) + d.cantidad
+    for ins in InsumoPresupuesto.objects.select_for_update().filter(pk__in=descuentos):
+        ins.cantidad = max(Decimal('0'), ins.cantidad - descuentos[ins.pk])
+        ins.save(update_fields=['cantidad'])
+
+
 def _revertir_descuento(guia):
     """Devuelve al stock en obra lo descontado por la guía (al anularla o eliminarla).
-    Nunca supera la cantidad original importada (cantidad_total)."""
+    Nunca supera la cantidad original importada (cantidad_total). Considera tanto las
+    OCs (flujo actual) como las cotizaciones legacy."""
     from apps.presupuesto.models import InsumoPresupuesto
     devoluciones = {}
+    for oc in guia.ocs.prefetch_related('detalles'):
+        for d in oc.detalles.all():
+            if d.insumo_id:
+                devoluciones[d.insumo_id] = devoluciones.get(d.insumo_id, Decimal('0')) + d.cantidad
     for cot in guia.cotizaciones.prefetch_related('detalles'):
         for d in cot.detalles.all():
             if d.insumo_id:
@@ -240,7 +362,7 @@ def guia_crear(request, proyecto_id):
     import datetime
     from django.db import transaction
     proyecto = _get_proyecto(proyecto_id)
-    disponibles = list(_cotizaciones_disponibles(proyecto))
+    disponibles = list(_ocs_disponibles(proyecto))
     seleccion = []
 
     if request.method == 'POST':
@@ -250,34 +372,32 @@ def guia_crear(request, proyecto_id):
         form = GuiaRemisionForm(post)
 
         ids = []
-        for raw in request.POST.getlist('cotizaciones'):
+        for raw in request.POST.getlist('ocs'):
             if raw.isdigit() and int(raw) not in ids:
                 ids.append(int(raw))
-        elegidas = [c for c in disponibles if c.pk in ids]
-        seleccion = [c.pk for c in elegidas]
+        elegidas = [oc for oc in disponibles if oc.pk in ids]
+        seleccion = [oc.pk for oc in elegidas]
 
-        cots_ok = bool(elegidas) and len(elegidas) == len(ids)
+        ocs_ok = bool(elegidas) and len(elegidas) == len(ids)
         if not ids:
-            messages.error(request, 'Selecciona al menos una cotización aprobada.')
-        elif not cots_ok:
-            messages.error(request, 'Alguna cotización ya no está disponible (no está aprobada o ya viaja en otra guía).')
+            messages.error(request, 'Selecciona al menos una orden de compra.')
+        elif not ocs_ok:
+            messages.error(request, 'Alguna orden de compra ya no está disponible (ya viaja en otra guía).')
 
-        if form.is_valid() and cots_ok:
+        if form.is_valid() and ocs_ok:
             with transaction.atomic():
                 guia = form.save(commit=False)
                 guia.proyecto = proyecto
                 guia.estado = 'EN_TRANSITO'
                 guia.save()
-                guia.cotizaciones.set(elegidas)
-                _despachar_cotizaciones(guia, elegidas)
-                for req in _reqs_de_guia(guia):
-                    _recalcular_estado_req(req)
+                guia.ocs.set(elegidas)
+                _despachar_ocs(guia, elegidas)
             # NOTA: la Entrada no se crea automáticamente. El Almacenero la registra
             # manualmente desde Almacén → Guías → Registrar guía.
             log(request, 'CREAR', 'Logística', f'Guía {guia.numero} despachada en {proyecto.codigo}')
             notificar(
                 f'Nueva Guía {guia.numero}',
-                mensaje=f'{proyecto.codigo} — Despachada por Logística. Registrá su recepción.',
+                mensaje=f'{proyecto.codigo} — Despachada por Logística. Registra su recepción.',
                 tipo='info',
                 url=f'/almacen/proyecto/{proyecto.pk}/guias/',
             )
@@ -286,23 +406,110 @@ def guia_crear(request, proyecto_id):
     else:
         form = GuiaRemisionForm(initial={'numero': _siguiente_numero_guia(proyecto)})
 
-    cotizaciones_data = [{
-        'pk': c.pk,
-        'numero': f'COT{c.numero}',
-        'proveedor': c.proveedor or '',
-        'req': f'REQ{c.requerimiento_origen.numero}' if c.requerimiento_origen_id else '',
+    ocs_data = [{
+        'pk': oc.pk,
+        'numero': oc.numero,
+        'proveedor': (oc.proveedor.razon_social if oc.proveedor_id else '') or '',
         'items': [{
             'descripcion': _descripcion_item(d),
             'unidad': _unidad_item(d),
             'cantidad': '{:f}'.format(d.cantidad.quantize(Decimal('0.001')).normalize()),
-        } for d in c.detalles.all()],
-    } for c in disponibles]
+        } for d in oc.detalles.all()],
+    } for oc in disponibles]
 
     return render(request, 'logistica/guia_form.html', {
         'proyecto': proyecto, 'form': form,
-        'cotizaciones_data': cotizaciones_data,
-        'cotizaciones_seleccion': seleccion,
+        'ocs_data': ocs_data,
+        'ocs_seleccion': seleccion,
         'titulo': 'Nueva Guía de Remisión',
+    })
+
+
+@require_POST
+@requiere('puede_gestionar_logistica')
+@proyecto_visible
+def guia_crear_ajax(request, proyecto_id):
+    """Crea una Guía de Remisión desde el modal flotante de guia_lista.
+    Espera POST con: ocs (lista de IDs), fecha_traslado, motivo, motivo_otro,
+    peso_kg, origen, destino, conductor, placa, licencia, observaciones.
+    Devuelve JSON {ok, numero, url} o {ok:False, error}."""
+    import datetime, json
+    from django.db import transaction
+    from django.urls import reverse
+    proyecto = _get_proyecto(proyecto_id)
+
+    ids = []
+    for raw in request.POST.getlist('ocs'):
+        try:
+            v = int(raw)
+            if v not in ids:
+                ids.append(v)
+        except (TypeError, ValueError):
+            continue
+    if not ids:
+        return JsonResponse({'ok': False, 'error': 'Selecciona al menos una orden de compra.'}, status=400)
+
+    disponibles = list(_ocs_disponibles(proyecto))
+    elegidas = [oc for oc in disponibles if oc.pk in ids]
+    if len(elegidas) != len(ids):
+        return JsonResponse({'ok': False, 'error': 'Alguna orden de compra ya no está disponible (ya viaja en otra guía).'}, status=400)
+
+    fecha_traslado = (request.POST.get('fecha_traslado') or '').strip()
+    if not fecha_traslado:
+        return JsonResponse({'ok': False, 'error': 'La fecha de traslado es obligatoria.'}, status=400)
+
+    origen  = (request.POST.get('origen')  or '').strip()
+    destino = (request.POST.get('destino') or '').strip()
+    if not origen or not destino:
+        return JsonResponse({'ok': False, 'error': 'Punto de partida y punto de llegada son obligatorios.'}, status=400)
+
+    motivo = (request.POST.get('motivo') or 'TRASLADO_OBRA').strip()
+    if motivo not in dict(MOTIVOS_TRASLADO):
+        motivo = 'TRASLADO_OBRA'
+    motivo_otro = (request.POST.get('motivo_otro') or '').strip()
+    if motivo == 'OTRO' and not motivo_otro:
+        return JsonResponse({'ok': False, 'error': 'Indica el motivo cuando eliges "Otro".'}, status=400)
+
+    peso_raw = (request.POST.get('peso_kg') or '').strip()
+    peso_kg = None
+    if peso_raw:
+        try:
+            peso_kg = Decimal(peso_raw)
+        except Exception:
+            return JsonResponse({'ok': False, 'error': 'Peso bruto inválido.'}, status=400)
+
+    with transaction.atomic():
+        guia = GuiaRemision.objects.create(
+            proyecto=proyecto,
+            numero=_siguiente_numero_guia(proyecto),
+            fecha_emision=datetime.date.today(),
+            fecha_traslado=fecha_traslado,
+            motivo=motivo,
+            motivo_otro=motivo_otro,
+            origen=origen,
+            destino=destino,
+            conductor=(request.POST.get('conductor') or '').strip(),
+            placa=(request.POST.get('placa') or '').strip(),
+            licencia=(request.POST.get('licencia') or '').strip(),
+            peso_kg=peso_kg,
+            observaciones=(request.POST.get('observaciones') or '').strip(),
+            estado='EN_TRANSITO',
+        )
+        guia.ocs.set(elegidas)
+        unir = request.POST.get('unir_duplicados') == '1'
+        _despachar_ocs(guia, elegidas, unir_duplicados=unir)
+
+    log(request, 'CREAR', 'Logística', f'Guía {guia.numero} despachada en {proyecto.codigo}')
+    notificar(
+        f'Nueva Guía {guia.numero}',
+        mensaje=f'{proyecto.codigo} — Despachada por Logística. Registra su recepción.',
+        tipo='info',
+        url=f'/almacen/proyecto/{proyecto.pk}/guias/',
+    )
+    return JsonResponse({
+        'ok': True,
+        'numero': guia.numero,
+        'url': reverse('logistica:guia_detalle', args=[guia.pk]),
     })
 
 
@@ -350,14 +557,14 @@ def guia_estado(request, pk):
     nuevo = request.POST.get('estado', '')
     if nuevo in dict(ESTADOS_GUIA) and nuevo != guia.estado:
         anterior = guia.estado
-        tiene_cots = guia.cotizaciones.exists()
-        if tiene_cots and anterior == 'ANULADO':
+        tiene_origen = guia.ocs.exists() or guia.cotizaciones.exists()
+        if tiene_origen and anterior == 'ANULADO':
             messages.error(request, 'Una guía anulada no se puede reactivar; genera una nueva.')
             return redirect('logistica:guia_detalle', pk=guia.pk)
         with transaction.atomic():
             guia.estado = nuevo
             guia.save(update_fields=['estado'])
-            if tiene_cots:
+            if tiene_origen:
                 if nuevo == 'ANULADO' and anterior in ESTADOS_GUIA_DESPACHADA:
                     _revertir_descuento(guia)
                 for req in _reqs_de_guia(guia):
