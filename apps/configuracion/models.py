@@ -14,6 +14,16 @@ class ConfigEmpresa(models.Model):
     logo         = models.ImageField('Logo', upload_to='empresa/', blank=True)
     color_primario = models.CharField('Color Primario', max_length=7, default='#2563eb', blank=True)
     imagen_marca = models.ImageField('Imagen de Marca (sidebar)', upload_to='empresa/marca/', blank=True, null=True)
+    favicon      = models.ImageField('Favicon', upload_to='empresa/favicon/', blank=True, null=True,
+                                     help_text='Ícono del navegador (pestaña, acceso directo). PNG cuadrado 32×32 o 64×64.')
+    imagen_fondo_login = models.ImageField('Fondo de Login', upload_to='empresa/fondo_login/', blank=True, null=True,
+                                           help_text='Imagen de fondo a pantalla completa detrás del formulario de ingreso.')
+    login_titulo    = models.CharField('Título sobre el fondo de login', max_length=80, blank=True,
+                                       help_text='Texto grande que se muestra al costado izquierdo del formulario de ingreso. Dejar vacío para ocultar.')
+    login_subtitulo = models.CharField('Subtítulo sobre el fondo de login', max_length=120, blank=True,
+                                       help_text='Línea pequeña bajo el título (por ejemplo, la versión del sistema). Dejar vacío para ocultar.')
+    login_titulo_tamano    = models.PositiveSmallIntegerField('Tamaño del título (px)', default=44)
+    login_subtitulo_tamano = models.PositiveSmallIntegerField('Tamaño del subtítulo (px)', default=14)
     updated_at   = models.DateTimeField(auto_now=True)
 
     class Meta:
@@ -31,37 +41,11 @@ class ConfigEmpresa(models.Model):
         return obj
 
 
-class ConfigSunat(models.Model):
-    REGIMENES = [
-        ('RG',  'Régimen General'),
-        ('RER', 'Régimen Especial de Renta'),
-        ('RUS', 'Nuevo RUS'),
-        ('MYPE', 'Régimen MYPE Tributario'),
-    ]
-    regimen_tributario   = models.CharField('Régimen Tributario', max_length=10, choices=REGIMENES, blank=True)
-    usuario_sol          = models.CharField('Usuario SOL',        max_length=100, blank=True)
-    clave_sol            = models.CharField('Clave SOL',          max_length=100, blank=True)
-    tipo_comprobante     = models.CharField('Tipo de Comprobante por defecto', max_length=20, blank=True)
-    serie_factura        = models.CharField('Serie Factura',      max_length=10,  blank=True)
-    serie_boleta         = models.CharField('Serie Boleta',       max_length=10,  blank=True)
-    numero_correlativo   = models.CharField('N° Correlativo',     max_length=20,  blank=True)
-    ose                  = models.CharField('OSE / PSE',          max_length=100, blank=True)
-    updated_at           = models.DateTimeField(auto_now=True)
-
-    class Meta:
-        verbose_name = 'Configuración SUNAT'
-
-    @classmethod
-    def get(cls):
-        obj, _ = cls.objects.get_or_create(pk=1)
-        return obj
-
-
 # ── Roles y Permisos ──────────────────────────────────────────────
 
 # Roles sembrados por la migración 0019 (configuracion/migrations/0019_seed_roles_operativos.py).
 # Sus permisos vienen predefinidos por diseño — no deben reconfigurarse desde la UI.
-ROLES_BLOQUEADOS = ['Administrador de Obra', 'Logística', 'Almacenero']
+ROLES_BLOQUEADOS = ['Jefe de obra', 'Logística', 'Almacenero']
 
 GRUPOS_PERMISOS = [
     ('Proyectos', [
@@ -179,6 +163,26 @@ class Rol(models.Model):
 
     def cantidad_permisos(self):
         return sum(1 for campo in TODOS_LOS_PERMISOS if getattr(self, campo, False))
+
+    @property
+    def es_rol_logistica(self):
+        """True si este rol es el de Logística (independiente de variaciones
+        de capitalización o acento en el nombre). Usado para decidir el
+        layout plano agrupado en el sidebar.
+        """
+        nombre = (self.nombre or '').strip().lower()
+        return nombre in ('logística', 'logistica', 'log', 'logistic')
+
+    @property
+    def es_rol_jefe_obra(self):
+        """True si este rol es el de Jefe de Obra (tolerante a capitalización
+        y acentos). Usado para resolver el 'Responsable' del proyecto desde
+        el equipo del mismo."""
+        nombre = (self.nombre or '').strip().lower()
+        return nombre in (
+            'jefe de obra', 'jefe obra', 'jefe_obra',
+            'administrador de obra', 'admin de obra', 'admin obra',
+        )
 
 
 class UnidadMedida(models.Model):
@@ -321,10 +325,15 @@ class ImagenReporte(models.Model):
 
 
 class PerfilUsuario(models.Model):
-    usuario  = models.OneToOneField(User, on_delete=models.CASCADE, related_name='perfil')
-    rol      = models.ForeignKey(Rol, null=True, blank=True, on_delete=models.SET_NULL, related_name='usuarios')
-    cargo    = models.CharField('Cargo', max_length=100, blank=True)
-    telefono = models.CharField('Teléfono', max_length=20, blank=True)
+    usuario     = models.OneToOneField(User, on_delete=models.CASCADE, related_name='perfil')
+    rol         = models.ForeignKey(Rol, null=True, blank=True, on_delete=models.SET_NULL, related_name='usuarios')
+    cargo       = models.CharField('Cargo', max_length=100, blank=True)
+    telefono    = models.CharField('Teléfono', max_length=20, blank=True)
+    # Campos usados cuando el usuario asume el rol de Jefe de Obra en un
+    # proyecto: la vista detalle del proyecto los lee desde su perfil.
+    cliente     = models.CharField('Cliente', max_length=200, blank=True)
+    ubicacion   = models.CharField('Ubicación', max_length=300, blank=True)
+    descripcion = models.TextField('Descripción', blank=True)
 
     class Meta:
         verbose_name = 'Perfil de Usuario'

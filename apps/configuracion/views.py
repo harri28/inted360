@@ -3,25 +3,35 @@ from django.shortcuts import render, redirect, get_object_or_404
 from django.contrib import messages
 from django.contrib.auth.models import User
 from django.contrib.auth.hashers import make_password
-from .models import ConfigEmpresa, ConfigSunat, Rol, PerfilUsuario, UnidadMedida, CargoManoObra, ReglaDeteccionInsumo, Reporte, ImagenReporte, MODULOS_REPORTE, ESTADOS_REPORTE, GRUPOS_PERMISOS, TODOS_LOS_PERMISOS, ROLES_BLOQUEADOS
+from .models import ConfigEmpresa, Rol, PerfilUsuario, UnidadMedida, CargoManoObra, ReglaDeteccionInsumo, Reporte, ImagenReporte, MODULOS_REPORTE, ESTADOS_REPORTE, GRUPOS_PERMISOS, TODOS_LOS_PERMISOS, ROLES_BLOQUEADOS
 from config.permisos import requiere
+from apps.registro.utils import log
+
+
+def _permisos_label_map():
+    """{'puede_X': 'Label visible', ...}"""
+    return {campo: label for _, campos in GRUPOS_PERMISOS for campo, label in campos}
+
+
+def _permisos_activos_labels(rol):
+    mp = _permisos_label_map()
+    return [mp[c] for c in TODOS_LOS_PERMISOS if getattr(rol, c, False)]
+
+
+def _diff_permisos(permisos_viejos_set, permisos_nuevos_set):
+    """Devuelve ('agregados', 'quitados') como listas de LABELS visibles."""
+    mp = _permisos_label_map()
+    agregados = [mp[c] for c in TODOS_LOS_PERMISOS if c in permisos_nuevos_set and c not in permisos_viejos_set]
+    quitados  = [mp[c] for c in TODOS_LOS_PERMISOS if c in permisos_viejos_set and c not in permisos_nuevos_set]
+    return agregados, quitados
 
 
 # ── Hub ───────────────────────────────────────────────────────────
 
 @requiere('puede_configurar_empresa', 'puede_administrar_usuarios', 'puede_administrar_roles')
 def hub(request):
-    config = ConfigEmpresa.get()
-    sunat  = ConfigSunat.get()
-    return render(request, 'configuracion/hub.html', {
-        'config':      config,
-        'sunat':       sunat,
-        'n_usuarios':  User.objects.filter(is_active=True).count(),
-        'n_roles':     Rol.objects.count(),
-        'n_unidades':  UnidadMedida.objects.filter(activo=True).count(),
-        'n_cargos':    CargoManoObra.objects.filter(activo=True).count(),
-        'n_reglas':    ReglaDeteccionInsumo.objects.filter(activo=True).count(),
-    })
+    # El hub pasó a ser una página con pestañas — se entra por la primera.
+    return redirect('configuracion:empresa')
 
 
 # ── Empresa ───────────────────────────────────────────────────────
@@ -29,63 +39,165 @@ def hub(request):
 class EmpresaForm(forms.ModelForm):
     class Meta:
         model  = ConfigEmpresa
-        fields = ['razon_social', 'ruc', 'direccion', 'telefono', 'email', 'color_primario', 'imagen_marca']
+        fields = ['razon_social', 'ruc', 'direccion', 'telefono', 'email']
         widgets = {
             'razon_social':   forms.TextInput(attrs={'class': 'form-control'}),
             'ruc':            forms.TextInput(attrs={'class': 'form-control', 'maxlength': 11}),
             'direccion':      forms.TextInput(attrs={'class': 'form-control'}),
             'telefono':       forms.TextInput(attrs={'class': 'form-control'}),
             'email':          forms.EmailInput(attrs={'class': 'form-control'}),
-            'color_primario': forms.TextInput(attrs={'class': 'form-control form-control-color', 'type': 'color'}),
-            'imagen_marca':   forms.ClearableFileInput(attrs={'class': 'form-control'}),
         }
+
+
+class ColorPrimarioForm(forms.ModelForm):
+    class Meta:
+        model  = ConfigEmpresa
+        fields = ['color_primario']
+        widgets = {
+            'color_primario': forms.TextInput(attrs={'class': 'form-control form-control-color', 'type': 'color'}),
+        }
+
+
+class ImagenMarcaForm(forms.ModelForm):
+    class Meta:
+        model  = ConfigEmpresa
+        fields = ['imagen_marca']
+        widgets = {
+            'imagen_marca': forms.ClearableFileInput(attrs={'class': 'form-control'}),
+        }
+
+
+class FaviconForm(forms.ModelForm):
+    class Meta:
+        model  = ConfigEmpresa
+        fields = ['favicon']
+        widgets = {
+            'favicon': forms.ClearableFileInput(attrs={
+                'class': 'form-control',
+                'accept': 'image/png,image/x-icon,image/svg+xml',
+            }),
+        }
+
+
+class ImagenFondoLoginForm(forms.ModelForm):
+    class Meta:
+        model  = ConfigEmpresa
+        fields = ['imagen_fondo_login']
+        widgets = {
+            'imagen_fondo_login': forms.ClearableFileInput(attrs={
+                'class': 'form-control',
+                'accept': 'image/*',
+            }),
+        }
+
+
+class TextoLoginForm(forms.ModelForm):
+    class Meta:
+        model  = ConfigEmpresa
+        fields = ['login_titulo', 'login_titulo_tamano',
+                  'login_subtitulo', 'login_subtitulo_tamano']
+        widgets = {
+            'login_titulo':           forms.TextInput(attrs={'class': 'form-control form-control-sm',
+                                                             'placeholder': 'S&S Gestión'}),
+            'login_titulo_tamano':    forms.NumberInput(attrs={'class': 'form-control form-control-sm',
+                                                               'min': 12, 'max': 120, 'step': 1}),
+            'login_subtitulo':        forms.TextInput(attrs={'class': 'form-control form-control-sm',
+                                                             'placeholder': 'v1.0 · 2026'}),
+            'login_subtitulo_tamano': forms.NumberInput(attrs={'class': 'form-control form-control-sm',
+                                                               'min': 8, 'max': 48, 'step': 1}),
+        }
+
+    def clean_login_titulo_tamano(self):
+        v = self.cleaned_data.get('login_titulo_tamano') or 44
+        return max(12, min(120, v))
+
+    def clean_login_subtitulo_tamano(self):
+        v = self.cleaned_data.get('login_subtitulo_tamano') or 14
+        return max(8, min(48, v))
 
 
 @requiere('puede_configurar_empresa')
 def empresa(request):
     config = ConfigEmpresa.get()
     if request.method == 'POST':
-        form = EmpresaForm(request.POST, request.FILES, instance=config)
+        form = EmpresaForm(request.POST, instance=config)
         if form.is_valid():
             form.save()
-            messages.success(request, 'Configuración guardada.')
+            messages.success(request, 'Datos del consorcio actualizados.')
             return redirect('configuracion:empresa')
     else:
         form = EmpresaForm(instance=config)
-    return render(request, 'configuracion/empresa.html', {'form': form, 'config': config})
+    return render(request, 'configuracion/empresa.html', {
+        'form':   form,
+        'config': config,
+        'tab_activo_config': 'empresa',
+    })
 
 
-
-class SunatForm(forms.ModelForm):
-    class Meta:
-        model  = ConfigSunat
-        fields = ['regimen_tributario', 'usuario_sol', 'clave_sol',
-                  'tipo_comprobante', 'serie_factura', 'serie_boleta',
-                  'numero_correlativo', 'ose']
-        widgets = {
-            'regimen_tributario': forms.Select(attrs={'class': 'form-select'}),
-            'usuario_sol':        forms.TextInput(attrs={'class': 'form-control'}),
-            'clave_sol':          forms.PasswordInput(attrs={'class': 'form-control', 'render_value': True}),
-            'tipo_comprobante':   forms.TextInput(attrs={'class': 'form-control', 'placeholder': 'Ej: FACTURA'}),
-            'serie_factura':      forms.TextInput(attrs={'class': 'form-control', 'placeholder': 'Ej: F001'}),
-            'serie_boleta':       forms.TextInput(attrs={'class': 'form-control', 'placeholder': 'Ej: B001'}),
-            'numero_correlativo': forms.TextInput(attrs={'class': 'form-control', 'placeholder': 'Ej: 00000001'}),
-            'ose':                forms.TextInput(attrs={'class': 'form-control', 'placeholder': 'Ej: SUNAT, Efact, Nubefact…'}),
-        }
+def actualizaciones(request):
+    """Pestaña informativa con las novedades del sistema. Visible a cualquier
+    usuario autenticado. El contenido vive hardcoded en el template."""
+    return render(request, 'configuracion/actualizaciones.html', {
+        'tab_activo_config': 'actualizaciones',
+    })
 
 
-def sunat(request):
-    config_sunat = ConfigSunat.get()
-    if request.method == 'POST':
-        form = SunatForm(request.POST, instance=config_sunat)
-        if form.is_valid():
-            form.save()
-            messages.success(request, 'Configuración SUNAT guardada.')
-            return redirect('configuracion:sunat')
-    else:
-        form = SunatForm(instance=config_sunat)
-    return render(request, 'configuracion/sunat.html', {'form': form})
+@requiere('puede_configurar_empresa')
+def apariencia(request):
+    config = ConfigEmpresa.get()
+    section = request.POST.get('section') if request.method == 'POST' else None
 
+    if section == 'imagen_marca':
+        form_imagen = ImagenMarcaForm(request.POST, request.FILES, instance=config)
+        if form_imagen.is_valid():
+            form_imagen.save()
+            messages.success(request, 'Imagen de marca actualizada.')
+            return redirect('configuracion:apariencia')
+    elif section == 'favicon':
+        form_favicon = FaviconForm(request.POST, request.FILES, instance=config)
+        if form_favicon.is_valid():
+            form_favicon.save()
+            messages.success(request, 'Favicon actualizado.')
+            return redirect('configuracion:apariencia')
+    elif section == 'fondo_login':
+        form_fondo = ImagenFondoLoginForm(request.POST, request.FILES, instance=config)
+        if form_fondo.is_valid():
+            form_fondo.save()
+            messages.success(request, 'Fondo de login actualizado.')
+            return redirect('configuracion:apariencia')
+    elif section == 'texto_login':
+        form_texto = TextoLoginForm(request.POST, instance=config)
+        if form_texto.is_valid():
+            form_texto.save()
+            messages.success(request, 'Texto del login actualizado.')
+            return redirect('configuracion:apariencia')
+    elif section == 'color':
+        form_color = ColorPrimarioForm(request.POST, instance=config)
+        if form_color.is_valid():
+            form_color.save()
+            messages.success(request, 'Color primario actualizado.')
+            return redirect('configuracion:apariencia')
+
+    if 'form_color' not in locals():
+        form_color = ColorPrimarioForm(instance=config)
+    if 'form_imagen' not in locals():
+        form_imagen = ImagenMarcaForm(instance=config)
+    if 'form_favicon' not in locals():
+        form_favicon = FaviconForm(instance=config)
+    if 'form_fondo' not in locals():
+        form_fondo = ImagenFondoLoginForm(instance=config)
+    if 'form_texto' not in locals():
+        form_texto = TextoLoginForm(instance=config)
+
+    return render(request, 'configuracion/apariencia.html', {
+        'form_color':   form_color,
+        'form_imagen':  form_imagen,
+        'form_favicon': form_favicon,
+        'form_fondo':   form_fondo,
+        'form_texto':   form_texto,
+        'config':       config,
+        'tab_activo_config': 'apariencia',
+    })
 
 
 
@@ -93,9 +205,21 @@ def sunat(request):
 
 @requiere('puede_administrar_usuarios', 'puede_administrar_roles')
 def equipo(request):
-    from apps.proyectos.models import Proyecto
+    from apps.proyectos.models import Proyecto, ProyectoMiembro
 
     tab = request.GET.get('tab', 'usuarios')
+
+    # Overrides de rol por proyecto: {usuario_id: [{'proyecto': P, 'rol': R}, ...]}
+    overrides_map = {}
+    for m in ProyectoMiembro.objects.filter(rol__isnull=False).select_related('proyecto', 'rol'):
+        overrides_map.setdefault(m.usuario_id, []).append({
+            'proyecto': m.proyecto,
+            'rol':      m.rol,
+        })
+
+    def _attach(u):
+        u.overrides_rol = overrides_map.get(u.pk, [])
+        return u
 
     # Usuarios agrupados por proyecto
     grupos = []
@@ -105,16 +229,24 @@ def equipo(request):
     ).order_by('codigo'):
         miembros = list(proyecto.miembros.select_related('usuario__perfil__rol').all())
         if miembros:
-            usuarios_proy = [m.usuario for m in miembros]
+            usuarios_proy = [_attach(m.usuario) for m in miembros]
             grupos.append({'proyecto': proyecto, 'usuarios': usuarios_proy})
             ids_con_proyecto.update(u.pk for u in usuarios_proy)
 
-    sin_proyecto = User.objects.select_related('perfil__rol').exclude(
-        pk__in=ids_con_proyecto
-    ).order_by('username')
+    sin_proyecto = [
+        _attach(u)
+        for u in User.objects.select_related('perfil__rol').exclude(
+            pk__in=ids_con_proyecto
+        ).order_by('username')
+    ]
+
+    total_overrides = sum(len(v) for v in overrides_map.values())
+    usuarios_con_override = len(overrides_map)
+
+    roles_list = list(Rol.objects.prefetch_related('usuarios').all())
 
     roles_data = []
-    for rol in Rol.objects.prefetch_related('usuarios').all():
+    for rol in roles_list:
         permisos_activos = [
             label
             for _, campos in GRUPOS_PERMISOS
@@ -123,6 +255,22 @@ def equipo(request):
         ]
         roles_data.append({'rol': rol, 'permisos_activos': permisos_activos})
 
+    # Matriz permisos × roles para la pestaña "Matriz"
+    matriz_filas = []
+    for grupo, campos in GRUPOS_PERMISOS:
+        for campo, label in campos:
+            matriz_filas.append({
+                'grupo':  grupo,
+                'campo':  campo,
+                'label':  label,
+                'checks': [getattr(rol, campo, False) for rol in roles_list],
+            })
+
+    matriz_roles = [
+        {'rol': rol, 'bloqueado': rol.nombre in ROLES_BLOQUEADOS}
+        for rol in roles_list
+    ]
+
     total_usuarios = User.objects.count()
 
     return render(request, 'configuracion/equipo.html', {
@@ -130,7 +278,12 @@ def equipo(request):
         'sin_proyecto':    sin_proyecto,
         'total_usuarios':  total_usuarios,
         'roles_data':      roles_data,
+        'matriz_filas':    matriz_filas,
+        'matriz_roles':    matriz_roles,
+        'total_overrides':         total_overrides,
+        'usuarios_con_override':   usuarios_con_override,
         'tab_activo':      tab,
+        'tab_activo_config': 'equipo',
     })
 
 
@@ -148,6 +301,11 @@ def rol_crear(request):
     error = {}
     datos = {}
     superadmin_existe = Rol.objects.filter(es_superadmin=True).exists()
+    # Pre-llenar desde otro rol si viene ?copiar=<pk>
+    rol_copiado = None
+    copiar_pk = request.GET.get('copiar')
+    if copiar_pk:
+        rol_copiado = Rol.objects.filter(pk=copiar_pk).first()
     if request.method == 'POST':
         datos   = request.POST
         nombre  = datos.get('nombre', '').strip()
@@ -166,10 +324,21 @@ def rol_crear(request):
             for campo in TODOS_LOS_PERMISOS:
                 setattr(rol, campo, datos.get(campo) == '1')
             rol.save()
+            labels = _permisos_activos_labels(rol)
+            log(request, 'CREAR', 'Configuración',
+                f'Rol creado: "{rol.nombre}" — {len(labels)} permisos activos'
+                + (f': {", ".join(labels)}' if labels else ''))
             messages.success(request, f'Rol "{rol.nombre}" creado.')
             return redirect('/configuracion/equipo/?tab=roles')
 
-    permisos_checked = [c for c in TODOS_LOS_PERMISOS if datos.get(c) == '1']
+    if request.method == 'POST':
+        permisos_checked = [c for c in TODOS_LOS_PERMISOS if datos.get(c) == '1']
+    elif rol_copiado is not None:
+        permisos_checked = [c for c in TODOS_LOS_PERMISOS if getattr(rol_copiado, c, False)]
+    else:
+        permisos_checked = []
+
+    otros_roles = Rol.objects.exclude(es_superadmin=True).order_by('nombre')
     return render(request, 'configuracion/rol_form.html', {
         'titulo':             'Nuevo Rol',
         'accion':             'crear',
@@ -180,6 +349,8 @@ def rol_crear(request):
         'permisos_checked':   permisos_checked,
         'superadmin_existe':  superadmin_existe,
         'es_este_superadmin': False,
+        'otros_roles':        otros_roles,
+        'rol_copiado':        rol_copiado,
     })
 
 
@@ -200,9 +371,11 @@ def rol_editar(request, pk):
             error['es_superadmin'] = 'Ya existe un rol Superadmin. Solo puede haber uno en el sistema.'
 
         if not error:
+            nombre_viejo = rol.nombre
+            permisos_viejos = {c for c in TODOS_LOS_PERMISOS if getattr(rol, c, False)}
             rol.nombre      = nombre
             rol.descripcion = request.POST.get('descripcion', '').strip()
-            # Los permisos de los roles sembrados (Administrador de Obra, Logística,
+            # Los permisos de los roles sembrados (Jefe de obra, Logística,
             # Almacenero) vienen fijos por diseño — se ignora cualquier valor de
             # permisos que llegue en el POST para ellos, aunque el HTML los muestre
             # deshabilitados (un POST manual no debe poder alterarlos).
@@ -210,10 +383,25 @@ def rol_editar(request, pk):
                 for campo in TODOS_LOS_PERMISOS:
                     setattr(rol, campo, request.POST.get(campo) == '1')
             rol.save()
+            # Auditoría: diff de permisos + cambio de nombre
+            permisos_nuevos = {c for c in TODOS_LOS_PERMISOS if getattr(rol, c, False)}
+            agregados, quitados = _diff_permisos(permisos_viejos, permisos_nuevos)
+            partes = []
+            if nombre_viejo != rol.nombre:
+                partes.append(f'renombrado "{nombre_viejo}" → "{rol.nombre}"')
+            if agregados:
+                partes.append(f'permisos agregados: {", ".join(agregados)}')
+            if quitados:
+                partes.append(f'permisos quitados: {", ".join(quitados)}')
+            if not partes:
+                partes.append('sin cambios en permisos')
+            log(request, 'EDITAR', 'Configuración',
+                f'Rol editado: "{rol.nombre}" — ' + ' · '.join(partes))
             messages.success(request, f'Rol "{rol.nombre}" actualizado.')
             return redirect('/configuracion/equipo/?tab=roles')
 
     permisos_checked = [c for c in TODOS_LOS_PERMISOS if getattr(rol, c, False)]
+    otros_roles = Rol.objects.exclude(pk=pk).exclude(es_superadmin=True).order_by('nombre')
     return render(request, 'configuracion/rol_form.html', {
         'titulo':             f'Editar Rol — {rol.nombre}',
         'accion':             'editar',
@@ -226,6 +414,8 @@ def rol_editar(request, pk):
         'permisos_checked':   permisos_checked,
         'superadmin_existe':  superadmin_existe,
         'es_este_superadmin': es_este_superadmin,
+        'otros_roles':        otros_roles,
+        'rol_copiado':        None,
     })
 
 
@@ -237,7 +427,10 @@ def rol_eliminar(request, pk):
             messages.error(request, f'No se puede eliminar "{rol.nombre}": hay usuarios asignados.')
             return redirect('/configuracion/equipo/?tab=roles')
         nombre = rol.nombre
+        n_permisos = sum(1 for c in TODOS_LOS_PERMISOS if getattr(rol, c, False))
         rol.delete()
+        log(request, 'ELIMINAR', 'Configuración',
+            f'Rol eliminado: "{nombre}" (tenía {n_permisos} permisos)')
         messages.success(request, f'Rol "{nombre}" eliminado.')
         return redirect('/configuracion/equipo/?tab=roles')
     return render(request, 'configuracion/rol_confirmar_eliminar.html', {'rol': rol})
@@ -251,11 +444,19 @@ def usuarios(request):
     return _redirect('/configuracion/equipo/')
 
 
-def _guardar_perfil(usuario, rol_id):
-    """Crea o actualiza el PerfilUsuario con el rol seleccionado."""
+def _guardar_perfil(usuario, rol_id, cargo=None, telefono=None):
+    """Crea o actualiza el PerfilUsuario con rol + cargo + teléfono.
+
+    `cargo` y `telefono` solo se actualizan si vienen como argumento (no None),
+    para permitir updates parciales (ej: solo cambio de rol).
+    """
     rol = Rol.objects.filter(pk=rol_id).first() if rol_id else None
     perfil, _ = PerfilUsuario.objects.get_or_create(usuario=usuario)
     perfil.rol = rol
+    if cargo is not None:
+        perfil.cargo = cargo
+    if telefono is not None:
+        perfil.telefono = telefono
     perfil.save()
 
 
@@ -284,6 +485,8 @@ def usuario_crear(request):
         password2  = datos.get('password2', '')
         rol_id     = datos.get('rol_id') or None
         nivel      = datos.get('nivel', 'usuario')
+        cargo      = datos.get('cargo', '').strip()
+        telefono   = datos.get('telefono', '').strip()
 
         if not username:
             error['username'] = 'El nombre de usuario es obligatorio.'
@@ -307,7 +510,10 @@ def usuario_crear(request):
                 is_superuser=nivel == 'superadmin',
                 is_active=True,
             )
-            _guardar_perfil(u, rol_id)
+            _guardar_perfil(u, rol_id, cargo=cargo, telefono=telefono)
+            rol_label = Rol.objects.filter(pk=rol_id).values_list('nombre', flat=True).first() if rol_id else 'sin rol'
+            log(request, 'CREAR', 'Configuración',
+                f'Usuario creado: "{u.username}" (nivel: {nivel}, rol: {rol_label})')
 
             if proyecto_destino:
                 ProyectoMiembro.objects.get_or_create(proyecto=proyecto_destino, usuario=u)
@@ -329,6 +535,8 @@ def usuario_crear(request):
         'form_email':         datos.get('email', ''),
         'form_nivel':         datos.get('nivel', 'usuario'),
         'form_rol_id':        datos.get('rol_id', ''),
+        'form_cargo':         datos.get('cargo', ''),
+        'form_telefono':      datos.get('telefono', ''),
     })
 
 
@@ -345,6 +553,17 @@ def usuario_editar(request, pk):
         nivel      = request.POST.get('nivel', 'usuario')
         is_active  = request.POST.get('is_active') == '1'
         rol_id     = request.POST.get('rol_id') or None
+        cargo      = request.POST.get('cargo', '').strip()
+        telefono   = request.POST.get('telefono', '').strip()
+
+        # Captura rol viejo antes del cambio para auditoría
+        rol_viejo_nombre = None
+        try:
+            if u.perfil.rol:
+                rol_viejo_nombre = u.perfil.rol.nombre
+        except AttributeError:
+            pass
+        activo_viejo = u.is_active
 
         u.first_name   = first_name
         u.last_name    = last_name
@@ -354,14 +573,29 @@ def usuario_editar(request, pk):
         if u.pk != request.user.pk:
             u.is_active = is_active
         u.save()
-        _guardar_perfil(u, rol_id)
+        _guardar_perfil(u, rol_id, cargo=cargo, telefono=telefono)
+
+        rol_nuevo_nombre = Rol.objects.filter(pk=rol_id).values_list('nombre', flat=True).first() if rol_id else None
+        partes = []
+        if rol_viejo_nombre != rol_nuevo_nombre:
+            partes.append(f'rol: "{rol_viejo_nombre or "sin rol"}" → "{rol_nuevo_nombre or "sin rol"}"')
+        if activo_viejo != u.is_active and u.pk != request.user.pk:
+            partes.append(f'estado: {"activo" if u.is_active else "inactivo"}')
+        if partes:
+            log(request, 'EDITAR', 'Configuración',
+                f'Usuario editado: "{u.username}" — ' + ' · '.join(partes))
+
         messages.success(request, f'Usuario "{u.username}" actualizado.')
         return redirect('configuracion:equipo')
 
     nivel_actual = 'superadmin' if u.is_superuser else ('staff' if u.is_staff else 'usuario')
     rol_actual_id = None
+    cargo_actual = ''
+    telefono_actual = ''
     try:
-        rol_actual_id = u.perfil.rol_id
+        rol_actual_id   = u.perfil.rol_id
+        cargo_actual    = u.perfil.cargo or ''
+        telefono_actual = u.perfil.telefono or ''
     except AttributeError:
         pass
 
@@ -376,6 +610,8 @@ def usuario_editar(request, pk):
         'form_email':      u.email,
         'form_nivel':      nivel_actual,
         'form_rol_id':     str(rol_actual_id) if rol_actual_id else '',
+        'form_cargo':      cargo_actual,
+        'form_telefono':   telefono_actual,
     })
 
 
@@ -441,14 +677,20 @@ def perfil(request):
         cargo      = request.POST.get('cargo', '').strip()
         telefono   = request.POST.get('telefono', '').strip()
         email      = request.POST.get('email', '').strip()
+        cliente     = request.POST.get('cliente', '').strip()
+        ubicacion   = request.POST.get('ubicacion', '').strip()
+        descripcion = request.POST.get('descripcion', '').strip()
 
         request.user.first_name = first_name
         request.user.last_name  = last_name
         request.user.email      = email
         request.user.save()
 
-        perfil_obj.cargo    = cargo
-        perfil_obj.telefono = telefono
+        perfil_obj.cargo       = cargo
+        perfil_obj.telefono    = telefono
+        perfil_obj.cliente     = cliente
+        perfil_obj.ubicacion   = ubicacion
+        perfil_obj.descripcion = descripcion
         perfil_obj.save()
 
         messages.success(request, 'Perfil actualizado correctamente.')
@@ -459,41 +701,16 @@ def perfil(request):
 
 # ── Unidades de Medida ────────────────────────────────────────────
 
-_UNIDADES_DEFAULT = [
-    # (codigo, nombre, descripcion, aliases)
-    ('hh',  'Hora Hombre',    'Mano de obra directa',   'HH, hora hombre, horas hombre'),
-    ('hm',  'Hora Máquina',   'Equipos y maquinaria',   'HM, hora máquina, horas máquina, hora maquina, horas maquina'),
-    ('he',  'Hora Equipo',    'Equipos varios',          'HE, hora equipo, horas equipo'),
-    ('m2',  'Metro Cuadrado', '',                        'M2, m², metro cuadrado, metros cuadrados'),
-    ('m3',  'Metro Cúbico',   '',                        'M3, m³, metro cúbico, metros cúbicos, metro cubico'),
-    ('ml',  'Metro Lineal',   '',                        'ML, mll, metro lineal, metros lineales'),
-    ('m',   'Metro',          '',                        'MT, mt, metro, metros'),
-    ('kg',  'Kilogramo',      '',                        'KG, Kg, kilogramo, kilogramos'),
-    ('tn',  'Tonelada',       '',                        'TN, ton, TON, tonelada, toneladas'),
-    ('g',   'Gramo',          '',                        'GR, gr, gramo, gramos'),
-    ('lt',  'Litro',          '',                        'LT, lts, LTS, l, L, litro, litros'),
-    ('gal', 'Galón',          '',                        'GAL, Gal, galón, galon, galones'),
-    ('glb', 'Global',         '',                        'GLB, gb, GL, gl, global, globales'),
-    ('und', 'Unidad',         '',                        'UND, un, UN, u, U, unidad, unidades'),
-    ('pza', 'Pieza',          '',                        'PZA, Pza, pieza, piezas'),
-    ('par', 'Par',            '',                        'PAR, pares'),
-    ('jgo', 'Juego',          '',                        'JGO, Jgo, juego, juegos'),
-    ('set', 'Set',            '',                        'SET, sets'),
-    ('bls', 'Bolsa',          '',                        'BLS, Bls, bolsa, bolsas'),
-    ('caj', 'Caja',           '',                        'CAJ, Caj, caja, cajas'),
-    ('rll', 'Rollo',          '',                        'RLL, Rll, rollo, rollos'),
-    ('plg', 'Pulgada',        '',                        'PLG, Plg, pulgada, pulgadas'),
-    ('p2',  'Pie Cuadrado',   '',                        'P2, pie2, pie cuadrado, pies cuadrados'),
-    ('p3',  'Pie Cúbico',     '',                        'P3, pie3, pie cúbico, pie cubico, pies cúbicos'),
-    ('dia', 'Día',            '',                        'DIA, Dia, día, d'),
-    ('mes', 'Mes',            '',                        'MES, Mes'),
-    ('sem', 'Semana',         '',                        'SEM, Sem, semana, semanas'),
-]
+# El catálogo semilla vive en unidades_defaults.py para poder reutilizarlo
+# desde el importador de presupuesto sin crear dependencia circular.
+from .unidades_defaults import UNIDADES_DEFAULT as _UNIDADES_DEFAULT
 
 
 def unidad_lista(request):
     unidades = UnidadMedida.objects.all()
-    return render(request, 'configuracion/unidad_lista.html', {'unidades': unidades})
+    return render(request, 'configuracion/unidad_lista.html', {
+        'unidades': unidades, 'tab_activo_config': 'unidades',
+    })
 
 
 def unidad_crear(request):
@@ -726,7 +943,9 @@ def unidad_cargar_defaults(request):
 def decimal_lista(request):
     from .models import ConfigDecimal
     configs = ConfigDecimal.objects.all()
-    return render(request, 'configuracion/decimal_lista.html', {'configs': configs})
+    return render(request, 'configuracion/decimal_lista.html', {
+        'configs': configs, 'tab_activo_config': 'decimal',
+    })
 
 
 def _decimal_form_ctx(post=None, obj=None, error=None, titulo=''):
@@ -835,7 +1054,9 @@ _CARGOS_DEFAULT = [
 
 def cargo_lista(request):
     cargos = CargoManoObra.objects.all()
-    return render(request, 'configuracion/cargo_lista.html', {'cargos': cargos})
+    return render(request, 'configuracion/cargo_lista.html', {
+        'cargos': cargos, 'tab_activo_config': 'cargos',
+    })
 
 
 def cargo_crear(request):
@@ -982,6 +1203,7 @@ def regla_lista(request):
         'reglas':       reglas,
         'tipo_filtro':  tipo_filtro,
         'tipo_choices': ReglaDeteccionInsumo.TIPO_CHOICES,
+        'tab_activo_config': 'reglas',
     })
 
 

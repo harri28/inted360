@@ -216,8 +216,8 @@ body.sb-collapsed .sb-chevron-btn { display: none; }
   transition: background .15s, color .15s; white-space: nowrap;
 }
 .submodule-chips .s-chip:last-child { border-right: none; }
-.submodule-chips .s-chip:hover { background: #2563eb; color: #fff; }
-.submodule-chips .s-chip.active { background: #2563eb; color: #fff; font-weight: 600; }
+.submodule-chips .s-chip:hover { background: var(--accent); color: #fff; }
+.submodule-chips .s-chip.active { background: var(--accent); color: #fff; font-weight: 600; }
 
 /* Footer sidebar */
 .sb-footer {
@@ -875,8 +875,8 @@ input[type=number] { -moz-appearance: textfield; appearance: textfield; }
   transition: background .15s, color .15s;
   user-select: none;
 }
-.req-chip:hover { background: #2563eb; color: #fff; }
-.req-chip.active { background: #2563eb; color: #fff; }
+.req-chip:hover { background: var(--accent); color: #fff; }
+.req-chip.active { background: var(--accent); color: #fff; }
 
 
 /* ── Chips de sección (unidades/cargos) ──────────────────────────── */
@@ -947,3 +947,45 @@ input[type=number] { -moz-appearance: textfield; appearance: textfield; }
 
 /* Badge para el estado COTIZADO del requerimiento (púrpura, distinto de APROBADO/ATENDIDO) */
 .bg-cotizado { background-color: #6f42c1 !important; color: #fff !important; }
+
+/* ── Pestañas superiores del módulo Configuración ───────────────────── */
+.cfg-tabs {
+  display: flex;
+  gap: 0;
+  border-bottom: 2px solid var(--border);
+  margin-bottom: 1.25rem;
+  overflow-x: auto;
+}
+.cfg-tab {
+  padding: .55rem 1.1rem;
+  font-size: .84rem;
+  font-weight: 600;
+  color: var(--text-muted);
+  text-decoration: none;
+  border-bottom: 2px solid transparent;
+  margin-bottom: -2px;
+  display: inline-flex;
+  align-items: center;
+  gap: .4rem;
+  white-space: nowrap;
+  transition: color .1s, border-color .1s;
+}
+.cfg-tab:hover { color: var(--text); }
+.cfg-tab.active {
+  color: var(--accent);
+  border-bottom-color: var(--accent);
+}
+
+/* ── Ocultar spinner nativo de inputs numéricos ────────────────────
+   Las flechitas arriba/abajo (spin buttons) causan ruido visual, se
+   disparan accidentalmente con la rueda del mouse y rompen la
+   alineación en inputs chicos. El teclado (↑↓) sigue funcionando. */
+input[type="number"]::-webkit-inner-spin-button,
+input[type="number"]::-webkit-outer-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+input[type="number"] {
+  -moz-appearance: textfield;
+  appearance: textfield;
+}

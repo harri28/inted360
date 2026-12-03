@@ -22,6 +22,12 @@ def tema_empresa(request):
             'tema_color_hover':    _mezclar(color, (0, 0, 0), 0.15),
             'tema_color_pale':     _mezclar(color, (255, 255, 255), 0.92),
             'tema_imagen_marca':   cfg.imagen_marca.url if cfg.imagen_marca else '',
+            'tema_favicon':        cfg.favicon.url if cfg.favicon else '',
+            'tema_fondo_login':    cfg.imagen_fondo_login.url if cfg.imagen_fondo_login else '',
+            'tema_login_titulo':           cfg.login_titulo or '',
+            'tema_login_subtitulo':        cfg.login_subtitulo or '',
+            'tema_login_titulo_tamano':    cfg.login_titulo_tamano or 44,
+            'tema_login_subtitulo_tamano': cfg.login_subtitulo_tamano or 14,
         }
     except Exception:
         return {}
@@ -70,7 +76,7 @@ def req_enviados_count(request):
 def req_solicitados_count(request):
     """Conteo de requerimientos en estado SOLICITADO del proyecto activo.
 
-    Alimenta el badge de la 'Bandeja de Entrada' del Administrador de Obra.
+    Alimenta el badge de la 'Bandeja de Entrada' del Jefe de obra.
     Ver REGLAS_NEGOCIO.md §10.
     """
     try:
@@ -90,12 +96,23 @@ def permisos_usuario(request):
     try:
         if not request.user.is_authenticated:
             return {'permisos': {}}
-        from config.permisos import permisos_dict
-        rol = None
+        from config.permisos import permisos_dict, _rol_efectivo
+        # Preferimos el proyecto del URL (la vista que se está ejecutando)
+        # sobre el activo de sesión, para que {{ permisos }} coincida con
+        # lo que @requiere acaba de autorizar.
+        pid = None
         try:
-            rol = request.user.perfil.rol
-        except AttributeError:
+            rm = getattr(request, 'resolver_match', None)
+            if rm and rm.kwargs:
+                pid = rm.kwargs.get('proyecto_id')
+        except Exception:
             pass
-        return {'permisos': permisos_dict(request.user), 'rol_actual': rol}
+        if not pid:
+            pid = request.session.get('proyecto_id')
+        rol = _rol_efectivo(request.user, pid)
+        return {
+            'permisos':    permisos_dict(request.user, pid),
+            'rol_actual':  rol,
+        }
     except Exception:
         return {'permisos': {}}

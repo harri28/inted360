@@ -4,88 +4,52 @@
 {% block nav_config_empresa %}active{% endblock %}
 
 {% block breadcrumb %}
-<li class="breadcrumb-item"><a href="{% url 'configuracion:hub' %}">Configuración</a></li>
-<li class="breadcrumb-item active">Empresa</li>
+<li class="breadcrumb-item active">Configuración</li>
 {% endblock %}
 
 {% block content %}
+{% include 'configuracion/_tabs.html' %}
 <div class="page-header">
   <div>
-    <a href="{% url 'configuracion:hub' %}" class="btn-back">
-      <i class="bi bi-chevron-left"></i> Configuración
-    </a>
     <h4><i class="bi bi-building me-2"></i>Datos del Consorcio</h4>
   </div>
   <div class="text-muted">Información que aparecerá en documentos y reportes</div>
 </div>
 
-<form method="post" enctype="multipart/form-data" class="form-compact">
+<form method="post" class="form-compact">
   {% csrf_token %}
-  <div class="row g-3">
-
-    <div class="col-lg-8">
-      <div class="card mb-3">
-        <div class="card-header d-flex justify-content-between align-items-center">
-          <span>Identificación</span>
-          <button type="submit" class="btn btn-primary btn-sm">
-            <i class="bi bi-check-lg me-1"></i>Guardar Cambios
-          </button>
+  <input type="hidden" name="section" value="identificacion">
+  <div class="card">
+    <div class="card-header d-flex justify-content-between align-items-center">
+      <span>Identificación</span>
+      <button type="submit" class="btn btn-primary btn-sm">
+        <i class="bi bi-check-lg me-1"></i>Guardar Cambios
+      </button>
+    </div>
+    <div class="card-body">
+      <div class="row g-3">
+        <div class="col-md-8">
+          <label class="form-label">Razón Social</label>
+          {{ form.razon_social }}
         </div>
-        <div class="card-body">
-          <div class="row g-3">
-            <div class="col-md-8">
-              <label class="form-label">Razón Social</label>
-              {{ form.razon_social }}
-            </div>
-            <div class="col-md-4">
-              <label class="form-label">RUC</label>
-              {{ form.ruc }}
-            </div>
-            <div class="col-12">
-              <label class="form-label">Dirección</label>
-              {{ form.direccion }}
-            </div>
-            <div class="col-md-4">
-              <label class="form-label">Teléfono</label>
-              {{ form.telefono }}
-            </div>
-            <div class="col-md-4">
-              <label class="form-label">E-mail</label>
-              {{ form.email }}
-            </div>
-          </div>
+        <div class="col-md-4">
+          <label class="form-label">RUC</label>
+          {{ form.ruc }}
+        </div>
+        <div class="col-12">
+          <label class="form-label">Dirección</label>
+          {{ form.direccion }}
+        </div>
+        <div class="col-md-6">
+          <label class="form-label">Teléfono</label>
+          {{ form.telefono }}
+        </div>
+        <div class="col-md-6">
+          <label class="form-label">E-mail</label>
+          {{ form.email }}
         </div>
       </div>
-
     </div>
-
-    <div class="col-lg-4">
-      <!-- Apariencia -->
-      <div class="card mb-3">
-        <div class="card-header">Apariencia del Sistema</div>
-        <div class="card-body" style="padding:1.25rem">
-          <label class="form-label" style="font-size:.78rem">Color primario</label>
-          <div class="d-flex align-items-center gap-2">
-            {{ form.color_primario }}
-            <span class="text-muted" style="font-size:.8rem">{{ config.color_primario|default:'#2563eb' }}</span>
-          </div>
-          <div class="form-text" style="font-size:.72rem">Se aplica a botones, enlaces activos y acentos en todo el sistema.</div>
-
-          <label class="form-label mt-3" style="font-size:.78rem">Imagen de marca (sidebar)</label>
-          {% if config.imagen_marca %}
-          <div class="mb-2 p-2" style="background:var(--bg);border-radius:var(--radius-sm);text-align:center">
-            <img src="{{ config.imagen_marca.url }}" alt="Imagen de marca"
-                 style="max-height:56px;max-width:100%;object-fit:contain">
-          </div>
-          {% endif %}
-          {{ form.imagen_marca }}
-          <div class="form-text" style="font-size:.72rem">Reemplaza el ícono y texto "S&amp;S Gestión" en la franja superior del sidebar, y es el logo de la Guía de Remisión y de la Solicitud de Cotización impresas. Recomendado: PNG con fondo transparente, horizontal.</div>
-        </div>
-      </div>
-
-    </div>
-
   </div>
-
 </form>
 {% endblock %}
