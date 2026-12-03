@@ -484,15 +484,29 @@ def proyecto_restablecer(request, pk):
 
     proyecto = get_object_or_404(Proyecto, pk=pk)
 
-    from apps.requerimientos.models import Requerimiento, DetalleRequerimiento
+    from apps.requerimientos.models import Requerimiento, DetalleRequerimiento, HistorialRevisionReq
     from apps.almacen.models import Entrada, Salida, Cotizacion, OrdenCompra
-    from apps.logistica.models import GuiaRemision
+    from apps.logistica.models import GuiaRemision, OrdenCompraLog
     from apps.maquinaria.models import (
         RegistroDiario, RegistroMaquinaria, Liquidacion,
         Trabajador, DocumentoTrabajador, Cuadrilla, IntegranteCuadrilla, Asistencia,
     )
-    from apps.presupuesto.models import Presupuesto, Partida
-    from apps.registro.models import Notificacion, RegistroAccion
+    from apps.presupuesto.models import (
+        Presupuesto, Partida, InsumoPresupuesto, Modificacion,
+        AmpliacionInsumo, CambioNombreInsumo,
+        AvanceMensual, IncidenciaObra,
+    )
+    from apps.registro.models import Notificacion
+    from django.db.models import Q
+
+    def _notifs_del_proyecto():
+        """Notificaciones que mencionan el proyecto (por código en título/mensaje
+        o por url que contiene /proyecto/<pk>/)."""
+        return Notificacion.objects.filter(
+            Q(titulo__icontains=proyecto.codigo) |
+            Q(mensaje__icontains=proyecto.codigo) |
+            Q(url__icontains=f'/proyecto/{proyecto.pk}/')
+        )
 
     def _count(qs):
         try:
@@ -505,85 +519,95 @@ def proyecto_restablecer(request, pk):
             'nombre': 'Presupuesto',
             'icono': 'bi-table',
             'color': '#6366f1',
-            'descripcion': 'Partidas, insumos, ACU y modificaciones',
-            'count': _count(Partida.objects.filter(presupuesto__proyecto=proyecto)),
+            'descripcion': 'Partidas, insumos, ACU, ampliaciones, cambios de nombre de insumo y modificaciones (adicionales/deductivos).',
+            'count': _count(Partida.objects.filter(presupuesto__proyecto=proyecto)) + _count(Modificacion.objects.filter(proyecto=proyecto)),
+        },
+        'modif_insumos': {
+            'nombre': 'Modificaciones de insumos',
+            'icono': 'bi-pencil-square',
+            'color': '#a855f7',
+            'descripcion': 'Ampliaciones de cantidad y cambios de nombre de insumos del presupuesto. Restaura los nombres originales y el contador a la cantidad importada, sin tocar partidas ni ACU.',
+            'count': (
+                _count(AmpliacionInsumo.objects.filter(insumo__presupuesto__proyecto=proyecto)) +
+                _count(CambioNombreInsumo.objects.filter(insumo__presupuesto__proyecto=proyecto))
+            ),
         },
         'requerimientos': {
             'nombre': 'Requerimientos',
             'icono': 'bi-file-earmark-text',
             'color': '#f59e0b',
-            'descripcion': 'Requerimientos y sus detalles',
+            'descripcion': 'Requerimientos, sus ítems e historial de revisión (aprobaciones, sustituciones, anulaciones).',
             'count': _count(Requerimiento.objects.filter(proyecto=proyecto)),
         },
         'cotizaciones': {
             'nombre': 'Cotizaciones y OC',
             'icono': 'bi-tags',
             'color': '#10b981',
-            'descripcion': 'Cotizaciones y órdenes de compra',
+            'descripcion': 'Cotizaciones del proyecto con sus ítems y órdenes de compra. No afecta al stock en obra.',
             'count': _count(Cotizacion.objects.filter(proyecto=proyecto)) + _count(OrdenCompra.objects.filter(proyecto=proyecto)),
         },
         'almacen': {
             'nombre': 'Almacén',
             'icono': 'bi-box-seam',
             'color': '#3b82f6',
-            'descripcion': 'Entradas y salidas de materiales',
+            'descripcion': 'Entradas y salidas de materiales registradas por el Almacenero.',
             'count': _count(Entrada.objects.filter(proyecto=proyecto)) + _count(Salida.objects.filter(proyecto=proyecto)),
         },
         'logistica': {
-            'nombre': 'Logística',
+            'nombre': 'Logística — Aprobaciones',
             'icono': 'bi-clipboard-check',
             'color': '#0ea5e9',
-            'descripcion': 'Aprobaciones, contadores de insumos y guías de remisión',
-            'count': _count(Requerimiento.objects.filter(proyecto=proyecto, estado__in=['APROBADO', 'PARCIAL', 'ATENDIDO'])),
+            'descripcion': 'Revierte estados y aprobaciones de requerimientos, restaura contadores de insumos (stock en obra) y borra guías de remisión asociadas.',
+            'count': _count(Requerimiento.objects.filter(proyecto=proyecto, estado__in=['APROBADO', 'COTIZADO', 'PARCIAL', 'ATENDIDO'])),
         },
         'guias': {
             'nombre': 'Guías de Remisión',
             'icono': 'bi-file-earmark-arrow-right',
             'color': '#8b5cf6',
-            'descripcion': 'Guías de remisión generadas',
+            'descripcion': 'Guías de remisión del proyecto (sin tocar aprobaciones ni cotizaciones). Devuelve el stock descontado.',
             'count': _count(GuiaRemision.objects.filter(proyecto=proyecto)),
         },
         'personal': {
             'nombre': 'Personal (Trabajadores)',
             'icono': 'bi-person-badge',
             'color': '#14b8a6',
-            'descripcion': 'Trabajadores de obra + documentos adjuntos (CV, SCTR, etc.). Al borrar también se eliminan sus asignaciones a cuadrillas y marcas de asistencia.',
+            'descripcion': 'Trabajadores de obra + documentos adjuntos (CV, SCTR, etc.). Cascada: asignaciones a cuadrillas y asistencias.',
             'count': _count(Trabajador.objects.filter(proyecto=proyecto)),
         },
         'cuadrillas': {
             'nombre': 'Cuadrillas',
             'icono': 'bi-diagram-3',
             'color': '#2563eb',
-            'descripcion': 'Frentes de trabajo del proyecto y asignaciones de personal',
+            'descripcion': 'Frentes de trabajo del proyecto y asignaciones de personal.',
             'count': _count(Cuadrilla.objects.filter(proyecto=proyecto)),
         },
         'asistencia': {
             'nombre': 'Asistencia',
             'icono': 'bi-calendar-check',
             'color': '#0891b2',
-            'descripcion': 'Marcas de asistencia diaria del personal (Presente/Falta/Tardanza/etc.)',
+            'descripcion': 'Marcas de asistencia diaria del personal (Presente/Falta/Tardanza/etc.).',
             'count': _count(Asistencia.objects.filter(trabajador__proyecto=proyecto)),
         },
         'maquinaria': {
             'nombre': 'Maquinaria',
             'icono': 'bi-truck',
             'color': '#ec4899',
-            'descripcion': 'Registros diarios de maquinaria y liquidaciones',
+            'descripcion': 'Registros diarios de maquinaria y liquidaciones del proyecto.',
             'count': _count(RegistroDiario.objects.filter(proyecto=proyecto)) + _count(RegistroMaquinaria.objects.filter(proyecto=proyecto)),
         },
+        'avance_fisico': {
+            'nombre': 'Avance Físico',
+            'icono': 'bi-graph-up-arrow',
+            'color': '#0ea5e9',
+            'descripcion': 'Avances mensuales (Curva S) e Incidencias/Eventos de obra registrados en Presupuesto → Registro de Avance Físico.',
+            'count': _count(AvanceMensual.objects.filter(proyecto=proyecto)) + _count(IncidenciaObra.objects.filter(proyecto=proyecto)),
+        },
         'notificaciones': {
-            'nombre': 'Notificaciones',
+            'nombre': 'Notificaciones del proyecto',
             'icono': 'bi-bell',
             'color': '#f97316',
-            'descripcion': 'Todas las notificaciones del sistema',
-            'count': _count(Notificacion.objects.all()),
-        },
-        'actividad': {
-            'nombre': 'Actividad',
-            'icono': 'bi-activity',
-            'color': '#64748b',
-            'descripcion': 'Historial de acciones registradas',
-            'count': _count(RegistroAccion.objects.all()),
+            'descripcion': 'Notificaciones de la campana que mencionan este proyecto (nuevos REQ, aprobaciones, guías, etc.).',
+            'count': _count(_notifs_del_proyecto()),
         },
     }
 
@@ -600,12 +624,33 @@ def proyecto_restablecer(request, pk):
 
         eliminados = []
 
+        if 'modif_insumos' in seleccionados:
+            # Para cada insumo con cambios de nombre, restaurar al nombre ANTERIOR
+            # del cambio más antiguo (el "original" pre-modificación), luego borrar
+            # los cambios. Las ampliaciones solo se borran (cantidad_total queda).
+            insumos_qs = InsumoPresupuesto.objects.filter(presupuesto__proyecto=proyecto)
+            for ins in insumos_qs:
+                primer_cambio = ins.cambios_nombre.order_by('fecha').first()
+                if primer_cambio:
+                    ins.descripcion = primer_cambio.nombre_anterior
+                    ins.save(update_fields=['descripcion'])
+            CambioNombreInsumo.objects.filter(
+                insumo__presupuesto__proyecto=proyecto
+            ).delete()
+            AmpliacionInsumo.objects.filter(
+                insumo__presupuesto__proyecto=proyecto
+            ).delete()
+            eliminados.append('Modificaciones de insumos')
+
         if 'presupuesto' in seleccionados:
+            # Modificaciones (adicionales/deductivos) tienen FK directo a proyecto,
+            # no a Presupuesto — hay que borrarlas explícitamente.
+            Modificacion.objects.filter(proyecto=proyecto).delete()
             try:
                 proyecto.presupuesto.delete()
-                eliminados.append('Presupuesto')
             except Presupuesto.DoesNotExist:
                 pass
+            eliminados.append('Presupuesto')
 
         if 'requerimientos' in seleccionados:
             Requerimiento.objects.filter(proyecto=proyecto).delete()
@@ -614,6 +659,7 @@ def proyecto_restablecer(request, pk):
         if 'cotizaciones' in seleccionados:
             Cotizacion.objects.filter(proyecto=proyecto).delete()
             OrdenCompra.objects.filter(proyecto=proyecto).delete()
+            OrdenCompraLog.objects.filter(proyecto=proyecto).delete()
             eliminados.append('Cotizaciones y OC')
 
         if 'almacen' in seleccionados:
@@ -622,7 +668,6 @@ def proyecto_restablecer(request, pk):
             eliminados.append('Almacén')
 
         if 'logistica' in seleccionados:
-            from apps.presupuesto.models import InsumoPresupuesto
             # Restaurar contadores usando cantidad_total (fuente de verdad del presupuesto)
             for ins in InsumoPresupuesto.objects.filter(presupuesto__proyecto=proyecto):
                 ins.cantidad = ins.cantidad_total
@@ -631,15 +676,25 @@ def proyecto_restablecer(request, pk):
             DetalleRequerimiento.objects.filter(
                 requerimiento__proyecto=proyecto
             ).update(cantidad_aprobada=None)
-            # Revertir estado de requerimientos aprobados/parciales/atendidos a ENVIADO
+            # Revertir estado de requerimientos revisados a ENVIADO
             Requerimiento.objects.filter(
-                proyecto=proyecto, estado__in=['APROBADO', 'PARCIAL', 'ATENDIDO']
+                proyecto=proyecto,
+                estado__in=['APROBADO', 'COTIZADO', 'PARCIAL', 'ATENDIDO'],
             ).update(estado='ENVIADO', aprobacion_vista=False)
-            # Eliminar guías de remisión
+            # Borrar historial de revisión (agregados, sustituciones, anulaciones)
+            HistorialRevisionReq.objects.filter(
+                requerimiento__proyecto=proyecto
+            ).delete()
+            # Eliminar guías de remisión del proyecto
             GuiaRemision.objects.filter(proyecto=proyecto).delete()
             eliminados.append('Logística')
 
         if 'guias' in seleccionados:
+            # Devuelve al stock lo descontado por cada guía despachada antes de borrarla.
+            from apps.logistica.views import _revertir_descuento, ESTADOS_GUIA_DESPACHADA
+            for g in GuiaRemision.objects.filter(proyecto=proyecto):
+                if g.estado in ESTADOS_GUIA_DESPACHADA:
+                    _revertir_descuento(g)
             GuiaRemision.objects.filter(proyecto=proyecto).delete()
             eliminados.append('Guías de Remisión')
 
@@ -663,13 +718,14 @@ def proyecto_restablecer(request, pk):
             Liquidacion.objects.filter(proyecto=proyecto).delete()
             eliminados.append('Maquinaria')
 
-        if 'notificaciones' in seleccionados:
-            Notificacion.objects.all().delete()
-            eliminados.append('Notificaciones')
+        if 'avance_fisico' in seleccionados:
+            AvanceMensual.objects.filter(proyecto=proyecto).delete()
+            IncidenciaObra.objects.filter(proyecto=proyecto).delete()
+            eliminados.append('Avance Físico')
 
-        if 'actividad' in seleccionados:
-            RegistroAccion.objects.all().delete()
-            eliminados.append('Actividad')
+        if 'notificaciones' in seleccionados:
+            _notifs_del_proyecto().delete()
+            eliminados.append('Notificaciones del proyecto')
 
         messages.success(request, f'Restablecido: {", ".join(eliminados)}.')
         return redirect('proyectos:detalle', pk=pk)
