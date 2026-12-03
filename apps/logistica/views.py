@@ -12,10 +12,6 @@ from .models import (
 )
 from .forms import GuiaRemisionForm, DetalleGuiaFormSet, TransportistaForm
 from config.permisos import requiere, proyecto_visible
-ESTADOS_GUIA_ACTIVA = ['PENDIENTE', 'EN_TRANSITO', 'ENTREGADO']
-ESTADOS_GUIA_DESPACHADA = ['EN_TRANSITO', 'ENTREGADO']
-ESTADOS_REQ_REVISADOS = ('APROBADO', 'COTIZADO', 'PARCIAL', 'ATENDIDO')
-
 
 # ── REALTIME POLL ──────────────────────────────────────────────────
 # Para desactivar completamente: eliminar esta función + el path
@@ -33,8 +29,6 @@ def ping_reqs(request, proyecto_id):
         .first()
     ) or 0
     return JsonResponse({'ultimo_id': ultimo_id})
-
-
 # ── fin REALTIME POLL ──────────────────────────────────────────────
 
 
@@ -257,6 +251,10 @@ def _siguiente_numero_guia(proyecto):
         except ValueError:
             continue
     return f'GR{str(mayor + 1).zfill(5)}{sufijo}'
+
+
+ESTADOS_GUIA_ACTIVA = ['PENDIENTE', 'EN_TRANSITO', 'ENTREGADO']
+ESTADOS_GUIA_DESPACHADA = ['EN_TRANSITO', 'ENTREGADO']
 
 
 def _cotizaciones_disponibles(proyecto):
@@ -935,6 +933,9 @@ def historial_log(request, proyecto_id):
         'proyecto':       proyecto,
         'requerimientos': rows,
     })
+
+
+ESTADOS_REQ_REVISADOS = ('APROBADO', 'COTIZADO', 'PARCIAL', 'ATENDIDO')
 
 
 def _reqs_con_items(proyecto, filtro):
