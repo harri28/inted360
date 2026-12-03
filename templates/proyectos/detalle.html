@@ -1,6 +1,6 @@
 {% extends 'base.html' %}
 {% block title %}{{ proyecto.nombre }}{% endblock %}
-{% block nav_proyecto %}active{% endblock %}
+{% block nav_proyectos %}active{% endblock %}
 {% block breadcrumb %}
 <li class="breadcrumb-item"><a href="{% url 'proyectos:lista' %}">Proyectos</a></li>
 <li class="breadcrumb-item active">{{ proyecto.codigo }}</li>
@@ -26,9 +26,6 @@
     <a href="{% url 'proyectos:restablecer' proyecto.pk %}" class="btn btn-outline-warning btn-sm" title="Restablecer datos del proyecto">
       <i class="bi bi-arrow-counterclockwise me-1"></i>Restablecer
     </a>
-    <a href="{% url 'proyectos:editar' proyecto.pk %}" class="btn-tbl">
-      <i class="bi bi-pencil"></i> Editar datos
-    </a>
     <a href="{% url 'proyectos:eliminar' proyecto.pk %}" class="btn-tbl danger">
       <i class="bi bi-trash"></i>
     </a>
@@ -37,16 +34,25 @@
 
 <!-- Info del proyecto -->
 <div class="card mb-4">
-  <div class="card-header">Información del Proyecto</div>
+  <div class="card-header d-flex justify-content-between align-items-center">
+    <span>Información del Proyecto</span>
+    {% if jefe_obra %}
+    <span class="text-muted" style="font-size:.72rem">
+      <i class="bi bi-person-badge me-1"></i>Datos leídos del perfil de
+      <strong>{{ jefe_obra.get_full_name|default:jefe_obra.username }}</strong>
+      (Jefe de Obra)
+    </span>
+    {% endif %}
+  </div>
   <div class="card-body">
     <div class="row g-3">
       <div class="col-sm-6 col-lg-3">
         <div class="text-muted" style="font-size:.72rem;font-weight:700;text-transform:uppercase;letter-spacing:.07em">Cliente</div>
-        <div class="fw-semibold mt-1">{{ proyecto.cliente|default:"—" }}</div>
+        <div class="fw-semibold mt-1">{{ info.cliente|default:"—" }}</div>
       </div>
       <div class="col-sm-6 col-lg-3">
         <div class="text-muted" style="font-size:.72rem;font-weight:700;text-transform:uppercase;letter-spacing:.07em">Responsable</div>
-        <div class="fw-semibold mt-1">{{ proyecto.responsable|default:"—" }}</div>
+        <div class="fw-semibold mt-1">{{ info.responsable|default:"—" }}</div>
       </div>
       <div class="col-sm-6 col-lg-3">
         <div class="text-muted" style="font-size:.72rem;font-weight:700;text-transform:uppercase;letter-spacing:.07em">Inicio</div>
@@ -56,16 +62,16 @@
         <div class="text-muted" style="font-size:.72rem;font-weight:700;text-transform:uppercase;letter-spacing:.07em">Fin</div>
         <div class="mt-1">{{ proyecto.fecha_fin|date:"d/m/Y"|default:"—" }}</div>
       </div>
-      {% if proyecto.ubicacion %}
+      {% if info.ubicacion %}
       <div class="col-12">
         <div class="text-muted" style="font-size:.72rem;font-weight:700;text-transform:uppercase;letter-spacing:.07em">Ubicación</div>
-        <div class="mt-1"><i class="bi bi-geo-alt text-muted me-1"></i>{{ proyecto.ubicacion }}</div>
+        <div class="mt-1"><i class="bi bi-geo-alt text-muted me-1"></i>{{ info.ubicacion }}</div>
       </div>
       {% endif %}
-      {% if proyecto.descripcion %}
+      {% if info.descripcion %}
       <div class="col-12">
         <div class="text-muted" style="font-size:.72rem;font-weight:700;text-transform:uppercase;letter-spacing:.07em">Descripción</div>
-        <div class="mt-1">{{ proyecto.descripcion }}</div>
+        <div class="mt-1">{{ info.descripcion }}</div>
       </div>
       {% endif %}
     </div>
@@ -108,14 +114,37 @@
           </td>
           <td style="font-size:.83rem">{{ m.usuario.get_full_name|default:"—" }}</td>
           <td>
-            {% if m.usuario.perfil.rol %}
-            <span style="font-size:.72rem;padding:.2em .55em;border-radius:4px;
-                         background:#eff6ff;color:#1d4ed8;font-weight:600">
-              {{ m.usuario.perfil.rol.nombre }}
-            </span>
-            {% else %}
-            <span class="text-muted" style="font-size:.78rem">Sin rol</span>
-            {% endif %}
+            <form method="post" action="{% url 'proyectos:miembro_editar_rol' proyecto.pk m.usuario.pk %}"
+                  class="d-flex align-items-center gap-1 form-rol-miembro"
+                  data-usuario="{{ m.usuario.username }}">
+              {% csrf_token %}
+              <select name="rol_id" class="form-select form-select-sm select-rol-miembro"
+                      style="font-size:.74rem;padding:.15rem .4rem;max-width:180px">
+                <option value="">— Sin rol específico —</option>
+                {% for r in roles_list %}
+                <option value="{{ r.pk }}" {% if m.rol_id == r.pk %}selected{% endif %}>{{ r.nombre }}</option>
+                {% endfor %}
+              </select>
+              <span class="badge-rol-estado" style="display:inline-flex;align-items:center;gap:.25rem">
+                {% if m.rol %}
+                <span class="badge-rol-proy" title="Rol específico de este proyecto"
+                      style="font-size:.6rem;padding:.1em .35em;border-radius:3px;
+                             background:#fef3c7;color:#92400e;font-weight:700">PROY</span>
+                {% elif m.usuario.perfil.rol %}
+                <span title="Rol global (heredado del perfil)"
+                      style="font-size:.6rem;padding:.1em .35em;border-radius:3px;
+                             background:#f3f4f6;color:#6b7280;font-weight:700"
+                      >GLOBAL: {{ m.usuario.perfil.rol.nombre }}</span>
+                {% endif %}
+                <span class="rol-ok text-success" style="display:none;font-size:.78rem">
+                  <i class="bi bi-check-lg"></i>
+                </span>
+                <span class="rol-spin text-muted" style="display:none">
+                  <i class="bi bi-arrow-repeat" style="animation:spin 1s linear infinite;display:inline-block;font-size:.8rem"></i>
+                </span>
+                <span class="rol-err text-danger" style="display:none;font-size:.7rem"></span>
+              </span>
+            </form>
           </td>
           <td class="text-muted" style="font-size:.78rem">{{ m.agregado|date:"d/m/Y" }}</td>
           <td>
@@ -144,15 +173,22 @@
   {% if usuarios_disponibles %}
   <div class="card-footer" style="background:#f9fafb;border-top:1px solid #f3f4f6">
     <form method="post" action="{% url 'proyectos:miembro_agregar' proyecto.pk %}"
-          class="d-flex gap-2 align-items-center">
+          class="d-flex gap-2 align-items-center flex-wrap">
       {% csrf_token %}
-      <select name="usuario_id" class="form-control" style="max-width:280px;font-size:.83rem">
+      <select name="usuario_id" class="form-control" style="max-width:260px;font-size:.83rem" required>
         <option value="">— Seleccionar usuario —</option>
         {% for u in usuarios_disponibles %}
         <option value="{{ u.pk }}">
           {{ u.get_full_name|default:u.username }}
           {% if u.get_full_name %} ({{ u.username }}){% endif %}
         </option>
+        {% endfor %}
+      </select>
+      <select name="rol_id" class="form-control" style="max-width:220px;font-size:.83rem"
+              title="Rol específico para este proyecto (opcional)">
+        <option value="">— Sin rol específico —</option>
+        {% for r in roles_list %}
+        <option value="{{ r.pk }}">{{ r.nombre }}</option>
         {% endfor %}
       </select>
       <button type="submit" class="btn btn-primary btn-sm">
@@ -162,4 +198,57 @@
   </div>
   {% endif %}
 </div>
+
+<style>
+@keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+</style>
+
+<script>
+// Cambio de rol de miembro: fetch AJAX, sin recargar la página.
+document.querySelectorAll('.form-rol-miembro').forEach(function(form) {
+  var select = form.querySelector('.select-rol-miembro');
+  if (!select) return;
+  select.addEventListener('change', function() {
+    var estado = form.querySelector('.badge-rol-estado');
+    var spin   = estado.querySelector('.rol-spin');
+    var ok     = estado.querySelector('.rol-ok');
+    var err    = estado.querySelector('.rol-err');
+    var badgeProy = estado.querySelector('.badge-rol-proy');
+    ok.style.display = 'none'; err.style.display = 'none'; spin.style.display = '';
+    var fd = new FormData(form);
+    fetch(form.action, {
+      method: 'POST',
+      headers: { 'X-Requested-With': 'XMLHttpRequest' },
+      body: fd,
+    }).then(function(r) {
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      return r.json();
+    }).then(function(d) {
+      spin.style.display = 'none';
+      if (d.ok) {
+        ok.style.display = '';
+        setTimeout(function() { ok.style.display = 'none'; }, 1200);
+        // Actualizar badge PROY según el nuevo estado
+        if (d.tiene_rol && !badgeProy) {
+          var b = document.createElement('span');
+          b.className = 'badge-rol-proy';
+          b.title = 'Rol específico de este proyecto';
+          b.style.cssText = 'font-size:.6rem;padding:.1em .35em;border-radius:3px;background:#fef3c7;color:#92400e;font-weight:700';
+          b.textContent = 'PROY';
+          estado.insertBefore(b, estado.firstChild);
+        } else if (!d.tiene_rol && badgeProy) {
+          badgeProy.remove();
+        }
+      } else {
+        err.style.display = '';
+        err.textContent = d.error || 'Error';
+      }
+    }).catch(function(e) {
+      spin.style.display = 'none';
+      err.style.display = '';
+      err.textContent = e.message || 'Error de red';
+    });
+  });
+});
+</script>
 {% endblock %}

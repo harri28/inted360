@@ -68,75 +68,184 @@ def proyecto_dashboard(request, pk):
     if _sin_dashboard(request.user):
         return _dashboard_del_rol(request.user, proyecto.pk)
 
-    from apps.requerimientos.models import Requerimiento
-    from apps.almacen.models import Cotizacion, OrdenCompra, Entrada
+    from apps.requerimientos.models import Requerimiento, ESTADOS_REQ
+    from apps.almacen.models import Entrada, DetalleSalida
     from apps.presupuesto.models import Presupuesto
+    from apps.maquinaria.models import Cuadrilla, RegistroMaquinaria, Asistencia, Trabajador
+    from django.db.models import Sum, Q, Value, F, DecimalField as DFld
+    from django.db.models.functions import Coalesce
+    from django.utils import timezone
+    from datetime import timedelta
+    from decimal import Decimal
 
+    # ── Presupuesto base ────────────────────────────────────────────
     presupuesto_obj   = None
     presupuesto_total = None
-    pres_detalle      = {}
     try:
         presupuesto_obj   = proyecto.presupuesto
         presupuesto_total = presupuesto_obj.total_presupuesto()
-        pres_detalle = {
-            'costo_directo':    presupuesto_obj.costo_directo(),
-            'gg_pct':           presupuesto_obj.gastos_generales_pct,
-            'gastos_generales': presupuesto_obj.gastos_generales(),
-            'ut_pct':           presupuesto_obj.utilidad_pct,
-            'utilidad':         presupuesto_obj.utilidad(),
-            'sub_total':        presupuesto_obj.sub_total(),
-            'igv_pct':          presupuesto_obj.igv_pct,
-            'igv':              presupuesto_obj.igv(),
-            'total':            presupuesto_total,
-        }
     except Presupuesto.DoesNotExist:
         pass
 
-    reqs_pendientes    = Requerimiento.objects.filter(proyecto=proyecto, estado='ENVIADO').count()
-    cots_pendientes    = Cotizacion.objects.filter(proyecto=proyecto, estado='PENDIENTE').count()
-    ocs_activas        = OrdenCompra.objects.filter(proyecto=proyecto, estado__in=['BORRADOR', 'ENVIADA']).count()
-    reqs_recientes     = Requerimiento.objects.filter(proyecto=proyecto).order_by('-created_at')[:8]
-    entradas_recientes = Entrada.objects.filter(proyecto=proyecto).order_by('-created_at')[:6]
-
-    # ── KPIs de insumos ──────────────────────────────────────────────
-    ins_n_total = ins_n_con_req = ins_n_sin_req = ins_n_excedidos = 0
+    # ── Avance del presupuesto (costo ejecutado por aprobados) ──────
+    avance_presupuesto = {'total': None, 'ejecutado': Decimal('0'), 'pct': 0}
+    insumos_alerta = []
+    top_insumos = []
+    avance_partidas = []
     if presupuesto_obj:
-        from django.db.models import Sum, Q, Value, DecimalField as DFld
-        from django.db.models.functions import Coalesce
+        # Costo total y ejecutado por insumo
         qs_ins = presupuesto_obj.insumos.annotate(
             total_aprobado=Coalesce(
                 Sum(
                     'detallerequerimiento__cantidad_requerida',
-                    filter=Q(detallerequerimiento__requerimiento__estado__in=['APROBADO', 'ATENDIDO', 'PARCIAL']),
+                    filter=Q(detallerequerimiento__requerimiento__estado__in=[
+                        'APROBADO', 'COTIZADO', 'ATENDIDO', 'PARCIAL'
+                    ]),
                 ),
                 Value(0, output_field=DFld()),
             )
         )
+        costo_ejecutado = Decimal('0')
+        costo_insumos_total = Decimal('0')
         for ins in qs_ins:
-            ins_n_total += 1
-            aprobado = ins.total_aprobado or 0
-            if aprobado > 0:
-                ins_n_con_req += 1
-                if aprobado > (ins.cantidad or 0):
-                    ins_n_excedidos += 1
-            else:
-                ins_n_sin_req += 1
+            precio = ins.costo_unitario or Decimal('0')
+            cupo   = ins.cantidad_total or ins.cantidad or Decimal('0')
+            aprob  = ins.total_aprobado or Decimal('0')
+            costo_ejecutado     += Decimal(aprob) * precio
+            costo_insumos_total += Decimal(cupo) * precio
+            if cupo > 0 and aprob > 0:
+                pct = float(Decimal(aprob) * 100 / cupo)
+                if pct >= 80 or aprob > cupo:
+                    insumos_alerta.append({
+                        'nombre':  ins.descripcion[:60],
+                        'unidad':  ins.unidad or '',
+                        'cupo':    cupo,
+                        'aprob':   aprob,
+                        'pct':     round(pct, 1),
+                        'excede':  aprob > cupo,
+                    })
+        insumos_alerta.sort(key=lambda x: (-x['pct'],))
+        insumos_alerta = insumos_alerta[:10]
+        avance_presupuesto['total']     = costo_insumos_total
+        avance_presupuesto['ejecutado'] = costo_ejecutado
+        avance_presupuesto['pct'] = round(
+            float(costo_ejecutado * 100 / costo_insumos_total), 4
+        ) if costo_insumos_total > 0 else 0
+
+        # ── Top 10 insumos más consumidos (sumando salidas del proyecto) ──
+        top_qs = (DetalleSalida.objects
+                  .filter(salida__proyecto=proyecto, insumo__isnull=False)
+                  .values('insumo__descripcion', 'insumo__unidad')
+                  .annotate(total=Sum('cantidad'))
+                  .order_by('-total')[:10])
+        top_insumos = [{
+            'nombre': (r['insumo__descripcion'] or '')[:55],
+            'unidad': r['insumo__unidad'] or '',
+            'total':  float(r['total'] or 0),
+        } for r in top_qs]
+
+        # ── Avance por partida (nivel 1 — grupos principales) ────────
+        # Nota: los InsumoPresupuesto no cuelgan de una partida; viven planos en
+        # el presupuesto. Hasta que exista esa vinculación, dejamos la lista
+        # vacía en lugar de romper el dashboard entero.
+        avance_partidas = []
+
+    # ── Requerimientos por estado ───────────────────────────────────
+    from django.db.models import Count
+    reqs_por_estado_qs = (Requerimiento.objects
+                          .filter(proyecto=proyecto)
+                          .values('estado')
+                          .annotate(n=Count('id'))
+                          .order_by('estado'))
+    estados_map = dict(ESTADOS_REQ)
+    reqs_por_estado = []
+    total_reqs = 0
+    for r in reqs_por_estado_qs:
+        n = int(r['n'] or 0)
+        total_reqs += n
+        reqs_por_estado.append({
+            'estado': r['estado'],
+            'label':  estados_map.get(r['estado'], r['estado']),
+            'n':      n,
+        })
+
+    # ── Cuadrillas / Maquinaria / Trabajadores ──────────────────────
+    # Defensivo: si las migraciones de maquinaria no están aplicadas
+    # (caso raro en local), devolvemos 0 en lugar de romper el dashboard.
+    from django.db import ProgrammingError, OperationalError
+    def _safe(fn, default=0):
+        try:
+            return fn()
+        except (ProgrammingError, OperationalError):
+            return default
+
+    cuadrillas_activas   = _safe(lambda: Cuadrilla.objects.filter(proyecto=proyecto, activo=True).count())
+    hace_30              = timezone.now().date() - timedelta(days=30)
+    maquinas_activas     = _safe(lambda: (RegistroMaquinaria.objects
+                                          .filter(proyecto=proyecto, fecha__gte=hace_30)
+                                          .values('maquinaria').distinct().count()))
+    trabajadores_activos = _safe(lambda: Trabajador.objects.filter(proyecto=proyecto, activo=True).count())
+
+    # ── Asistencia semanal (últimos 7 días, Presente + Tardanza) ────
+    hoy = timezone.now().date()
+    desde = hoy - timedelta(days=6)
+    asist_dict = _safe(lambda: {
+        r['fecha']: int(r['n'] or 0)
+        for r in (Asistencia.objects
+                  .filter(trabajador__proyecto=proyecto,
+                          fecha__gte=desde, fecha__lte=hoy,
+                          estado='P')
+                  .values('fecha')
+                  .annotate(n=Sum(Value(1, output_field=DFld()))))
+    }, default={})
+    dias_es = ['L', 'M', 'X', 'J', 'V', 'S', 'D']
+    asistencia_semana = []
+    for i in range(7):
+        d = desde + timedelta(days=i)
+        asistencia_semana.append({
+            'label':   f"{dias_es[d.weekday()]} {d.day:02d}",
+            'fecha':   d.isoformat(),
+            'n':       asist_dict.get(d, 0),
+        })
+
+    # ── Actividad reciente (tablas de abajo) ────────────────────────
+    reqs_recientes     = Requerimiento.objects.filter(proyecto=proyecto).order_by('-created_at')[:8]
+    entradas_recientes = Entrada.objects.filter(proyecto=proyecto).order_by('-created_at')[:6]
+
+    # ── Insumos modificados (ampliaciones manuales del presupuesto) ─
+    from apps.presupuesto.models import AmpliacionInsumo
+    ampliaciones_recientes = (
+        AmpliacionInsumo.objects
+        .filter(insumo__presupuesto__proyecto=proyecto)
+        .select_related('insumo', 'usuario')
+        .order_by('-fecha')[:10]
+    )
 
     return render(request, 'dashboard.html', {
-        'proyecto':            proyecto,
-        'presupuesto_obj':     presupuesto_obj,
-        'presupuesto_total':   presupuesto_total,
-        'pres_detalle':        pres_detalle,
-        'reqs_pendientes':     reqs_pendientes,
-        'cots_pendientes':     cots_pendientes,
-        'ocs_activas':         ocs_activas,
-        'reqs_recientes':      reqs_recientes,
-        'entradas_recientes':  entradas_recientes,
-        'ins_n_total':         ins_n_total,
-        'ins_n_con_req':       ins_n_con_req,
-        'ins_n_sin_req':       ins_n_sin_req,
-        'ins_n_excedidos':     ins_n_excedidos,
+        'proyecto':             proyecto,
+        'presupuesto_obj':      presupuesto_obj,
+        'presupuesto_total':    presupuesto_total,
+        'avance_presupuesto':   avance_presupuesto,
+        'insumos_alerta':       insumos_alerta,
+        'top_insumos':          top_insumos,
+        'avance_partidas':      avance_partidas,
+        'reqs_por_estado':      reqs_por_estado,
+        'total_reqs':           total_reqs,
+        'cuadrillas_activas':   cuadrillas_activas,
+        'maquinas_activas':     maquinas_activas,
+        'trabajadores_activos': trabajadores_activos,
+        'asistencia_semana':    asistencia_semana,
+        'reqs_recientes':       reqs_recientes,
+        'entradas_recientes':   entradas_recientes,
+        'ampliaciones_recientes': ampliaciones_recientes,
     })
+
+
+def Partida_hijos_de(partida_pk, presupuesto_obj):
+    """Helper: devuelve los PKs de los hijos directos de una partida."""
+    return list(
+        presupuesto_obj.partidas.filter(padre_id=partida_pk).values_list('pk', flat=True)
+    )
 
 
 def dashboard(request):
@@ -203,14 +312,39 @@ def lista(request):
 
 @requiere('puede_crear_proyectos', 'puede_eliminar_proyectos', 'puede_administrar_usuarios')
 def detalle(request, pk):
+    from apps.configuracion.models import Rol
     proyecto = get_object_or_404(Proyecto, pk=pk)
-    miembros = proyecto.miembros.select_related('usuario__perfil__rol').all()
+    miembros = proyecto.miembros.select_related('usuario__perfil__rol', 'rol').all()
     ids_miembros = miembros.values_list('usuario_id', flat=True)
     usuarios_disponibles = User.objects.exclude(pk__in=ids_miembros).order_by('first_name', 'username')
+    roles_list = Rol.objects.all().order_by('nombre')
+
+    # Jefe de Obra del equipo: primero por rol específico del miembro, luego por
+    # rol global del perfil. Si hay varios, se toma el primero.
+    jefe_obra = None
+    for m in miembros:
+        rol_efectivo = m.rol or (m.usuario.perfil.rol if hasattr(m.usuario, 'perfil') and m.usuario.perfil else None)
+        if rol_efectivo and rol_efectivo.es_rol_jefe_obra:
+            jefe_obra = m.usuario
+            break
+
+    # Valores de "Información del Proyecto": si hay Jefe de Obra con el campo
+    # en su perfil, se usa eso; si no, cae al valor guardado en el proyecto.
+    perfil_jo = getattr(jefe_obra, 'perfil', None) if jefe_obra else None
+    info = {
+        'cliente':     (perfil_jo.cliente     if perfil_jo and perfil_jo.cliente     else proyecto.cliente),
+        'responsable': ((jefe_obra.get_full_name() or jefe_obra.username) if jefe_obra else proyecto.responsable),
+        'ubicacion':   (perfil_jo.ubicacion   if perfil_jo and perfil_jo.ubicacion   else proyecto.ubicacion),
+        'descripcion': (perfil_jo.descripcion if perfil_jo and perfil_jo.descripcion else proyecto.descripcion),
+    }
+
     return render(request, 'proyectos/detalle.html', {
         'proyecto':             proyecto,
         'miembros':             miembros,
         'usuarios_disponibles': usuarios_disponibles,
+        'roles_list':           roles_list,
+        'jefe_obra':            jefe_obra,
+        'info':                 info,
     })
 
 
@@ -280,13 +414,57 @@ def miembro_agregar(request, pk):
     proyecto = get_object_or_404(Proyecto, pk=pk)
     if request.method == 'POST':
         usuario_id = request.POST.get('usuario_id')
+        rol_id     = request.POST.get('rol_id') or None
         if usuario_id:
+            from apps.configuracion.models import Rol
             usuario = get_object_or_404(User, pk=usuario_id)
-            _, creado = ProyectoMiembro.objects.get_or_create(proyecto=proyecto, usuario=usuario)
+            rol = Rol.objects.filter(pk=rol_id).first() if rol_id else None
+            miembro, creado = ProyectoMiembro.objects.get_or_create(
+                proyecto=proyecto, usuario=usuario,
+                defaults={'rol': rol},
+            )
             if creado:
-                messages.success(request, f'{usuario.get_full_name() or usuario.username} agregado al equipo.')
+                sufijo = f' con rol "{rol.nombre}"' if rol else ''
+                messages.success(request,
+                    f'{usuario.get_full_name() or usuario.username} agregado al equipo{sufijo}.')
             else:
                 messages.warning(request, 'Ese usuario ya es miembro del proyecto.')
+    return redirect('proyectos:detalle', pk=pk)
+
+
+@requiere('puede_administrar_usuarios')
+def miembro_editar_rol(request, pk, usuario_id):
+    """Cambia el rol específico de un miembro del proyecto. Responde JSON si
+    el request es AJAX (X-Requested-With); en otro caso redirige como antes."""
+    from django.http import JsonResponse
+    proyecto = get_object_or_404(Proyecto, pk=pk)
+    miembro  = get_object_or_404(ProyectoMiembro, proyecto=proyecto, usuario_id=usuario_id)
+    es_ajax = request.headers.get('x-requested-with') == 'XMLHttpRequest'
+    if request.method == 'POST':
+        from apps.configuracion.models import Rol
+        rol_id = request.POST.get('rol_id') or None
+        rol_viejo_nombre = miembro.rol.nombre if miembro.rol else None
+        miembro.rol = Rol.objects.filter(pk=rol_id).first() if rol_id else None
+        miembro.save()
+        rol_nuevo_nombre = miembro.rol.nombre if miembro.rol else None
+        if rol_viejo_nombre != rol_nuevo_nombre:
+            try:
+                from apps.registro.utils import log
+                log(request, 'EDITAR', 'Configuración',
+                    f'Rol por proyecto: "{miembro.usuario.username}" en '
+                    f'{proyecto.codigo} — "{rol_viejo_nombre or "sin rol"}" → '
+                    f'"{rol_nuevo_nombre or "sin rol"}"')
+            except Exception:
+                pass
+            if not es_ajax:
+                messages.success(request,
+                    f'Rol actualizado para {miembro.usuario.get_full_name() or miembro.usuario.username}.')
+        if es_ajax:
+            return JsonResponse({
+                'ok': True,
+                'rol_nombre': rol_nuevo_nombre or '',
+                'tiene_rol': bool(miembro.rol_id),
+            })
     return redirect('proyectos:detalle', pk=pk)
 
 
