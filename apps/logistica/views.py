@@ -260,7 +260,8 @@ def _siguiente_numero_guia(proyecto):
 
 
 def _cotizaciones_disponibles(proyecto):
-    """Cotizaciones APROBADAS del proyecto que aún no viajan en una guía activa."""
+    """Cotizaciones APROBADAS del proyecto que aún no viajan en una guía activa.
+    LEGACY — el flujo nuevo usa `_ocs_disponibles` (Órdenes de Compra)."""
     from apps.almacen.models import Cotizacion
     return (Cotizacion.objects
             .filter(proyecto=proyecto, estado='APROBADA')
@@ -292,7 +293,8 @@ def _unidad_item(d):
 
 def _despachar_cotizaciones(guia, cotizaciones):
     """Copia los ítems de las cotizaciones a la guía y descuenta el stock en obra
-    (InsumoPresupuesto.cantidad) por la cantidad de cada ítem. Nunca baja de cero."""
+    (InsumoPresupuesto.cantidad) por la cantidad de cada ítem. Nunca baja de cero.
+    LEGACY — ahora las guías se arman desde Órdenes de Compra."""
     from apps.presupuesto.models import InsumoPresupuesto
     descuentos = {}
     for cot in cotizaciones:
