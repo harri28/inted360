@@ -32,23 +32,23 @@ class MaquinariaForm(forms.ModelForm):
             'activo',
         ]
         widgets = {
-            'codigo':          forms.TextInput(attrs={'class': 'form-control', 'readonly': True, 'style': 'background:#f8f9fa'}),
-            'nombre':          forms.TextInput(attrs={'class': 'form-control'}),
-            'tipo_equipo':     forms.Select(attrs={'class': 'form-select'}),
-            'marca':           forms.TextInput(attrs={'class': 'form-control'}),
-            'modelo':          forms.TextInput(attrs={'class': 'form-control'}),
-            'placa':           forms.TextInput(attrs={'class': 'form-control', 'placeholder': 'Ej: ABC-123'}),
-            'costo':           forms.NumberInput(attrs={'class': 'form-control', 'step': '0.01', 'min': '0'}),
-            'modalidad_costo': forms.Select(attrs={'class': 'form-select'}),
-            'costo_hora':      forms.NumberInput(attrs={'class': 'form-control', 'step': '0.0001', 'min': '0'}),
-            'propietario_documento':    forms.TextInput(attrs={'class': 'form-control', 'inputmode': 'numeric', 'maxlength': '11', 'placeholder': 'DNI (8) o RUC (11)'}),
-            'propietario_razon_social': forms.TextInput(attrs={'class': 'form-control', 'placeholder': 'Nombre o razón social'}),
-            'propietario_celular':      forms.TextInput(attrs={'class': 'form-control', 'inputmode': 'numeric', 'placeholder': 'Ej: 987654321'}),
-            'propietario_direccion':    forms.TextInput(attrs={'class': 'form-control', 'placeholder': 'Ej: Jr. Los Pinos 123'}),
-            'operador':        forms.TextInput(attrs={'class': 'form-control'}),
-            'fecha_llegada':   forms.DateInput(attrs={'class': 'form-control', 'type': 'date'}, format='%Y-%m-%d'),
-            'fecha_reinicio':  forms.DateInput(attrs={'class': 'form-control', 'type': 'date'}, format='%Y-%m-%d'),
-            'fecha_salida_obra': forms.DateInput(attrs={'class': 'form-control', 'type': 'date'}, format='%Y-%m-%d'),
+            'codigo':          forms.TextInput(attrs={'class': 'form-control form-control-sm', 'readonly': True, 'style': 'background:#f8f9fa'}),
+            'nombre':          forms.TextInput(attrs={'class': 'form-control form-control-sm'}),
+            'tipo_equipo':     forms.Select(attrs={'class': 'form-select form-select-sm'}),
+            'marca':           forms.TextInput(attrs={'class': 'form-control form-control-sm'}),
+            'modelo':          forms.TextInput(attrs={'class': 'form-control form-control-sm'}),
+            'placa':           forms.TextInput(attrs={'class': 'form-control form-control-sm', 'placeholder': 'Ej: ABC-123'}),
+            'costo':           forms.NumberInput(attrs={'class': 'form-control form-control-sm', 'step': '0.01', 'min': '0'}),
+            'modalidad_costo': forms.Select(attrs={'class': 'form-select form-select-sm'}),
+            'costo_hora':      forms.NumberInput(attrs={'class': 'form-control form-control-sm', 'step': '0.0001', 'min': '0'}),
+            'propietario_documento':    forms.TextInput(attrs={'class': 'form-control form-control-sm', 'inputmode': 'numeric', 'maxlength': '11', 'placeholder': 'DNI (8) o RUC (11)'}),
+            'propietario_razon_social': forms.TextInput(attrs={'class': 'form-control form-control-sm', 'placeholder': 'Nombre o razón social'}),
+            'propietario_celular':      forms.TextInput(attrs={'class': 'form-control form-control-sm', 'inputmode': 'numeric', 'placeholder': 'Ej: 987654321'}),
+            'propietario_direccion':    forms.TextInput(attrs={'class': 'form-control form-control-sm', 'placeholder': 'Ej: Jr. Los Pinos 123'}),
+            'operador':        forms.TextInput(attrs={'class': 'form-control form-control-sm'}),
+            'fecha_llegada':   forms.DateInput(attrs={'class': 'form-control form-control-sm', 'type': 'date'}, format='%Y-%m-%d'),
+            'fecha_reinicio':  forms.DateInput(attrs={'class': 'form-control form-control-sm', 'type': 'date'}, format='%Y-%m-%d'),
+            'fecha_salida_obra': forms.DateInput(attrs={'class': 'form-control form-control-sm', 'type': 'date'}, format='%Y-%m-%d'),
             'activo':          forms.CheckboxInput(attrs={'class': 'form-check-input'}),
         }
 
@@ -56,6 +56,14 @@ class MaquinariaForm(forms.ModelForm):
         super().__init__(*args, **kwargs)
         for f in ['tipo_equipo', 'modalidad_costo']:
             self.fields[f].required = False
+        # Permitir valores libres (no limitados a las choices hardcodeadas) para
+        # que el usuario pueda crear nuevos valores desde el modal (botón "Nueva").
+        self.fields['tipo_equipo']     = forms.CharField(required=False, max_length=50,
+            widget=forms.TextInput(attrs={'class': 'form-control form-control-sm', 'list': 'dl-tipo-equipo'}))
+        self.fields['modalidad_costo'] = forms.CharField(required=False, max_length=50,
+            widget=forms.TextInput(attrs={'class': 'form-control form-control-sm', 'list': 'dl-modalidad'}))
+        self.fields['marca'] = forms.CharField(required=False, max_length=100,
+            widget=forms.TextInput(attrs={'class': 'form-control form-control-sm', 'list': 'dl-marca'}))
 
 
 class CuadrillaForm(forms.ModelForm):
@@ -222,80 +230,61 @@ class RegistroMaquinariaForm(forms.ModelForm):
     class Meta:
         model  = RegistroMaquinaria
         fields = [
-            'maquinaria', 'fecha', 'hora_entrada', 'hora_salida',
-            'operador', 'insumo', 'partida', 'observacion',
+            'maquinaria', 'fecha', 'numero_parte', 'hora_inicio', 'hora_fin',
+            'combustible', 'observacion',
         ]
         widgets = {
-            'maquinaria':   forms.Select(attrs={'class': 'form-select'}),
-            'fecha':        forms.DateInput(attrs={'class': 'form-control', 'type': 'date'}, format='%Y-%m-%d'),
-            'hora_entrada': forms.NumberInput(attrs={'class': 'form-control', 'step': '0.1', 'min': '0', 'placeholder': 'Ej: 14015.4'}),
-            'hora_salida':  forms.NumberInput(attrs={'class': 'form-control', 'step': '0.1', 'min': '0', 'placeholder': 'Ej: 14022.4'}),
-            'operador':     forms.TextInput(attrs={'class': 'form-control', 'placeholder': 'Nombre del operador / conductor'}),
-            'insumo':       forms.Select(attrs={'class': 'form-select'}),
-            'partida':      forms.Select(attrs={'class': 'form-select'}),
-            'observacion':  forms.Textarea(attrs={'class': 'form-control', 'rows': 2}),
+            'maquinaria':   forms.Select(attrs={'class': 'form-select form-select-sm'}),
+            'fecha':        forms.DateInput(attrs={'class': 'form-control form-control-sm', 'type': 'date'}, format='%Y-%m-%d'),
+            'numero_parte': forms.NumberInput(attrs={'class': 'form-control form-control-sm fw-semibold', 'min': '1', 'style': 'color:#1d4ed8'}),
+            'hora_inicio':  forms.NumberInput(attrs={'class': 'form-control form-control-sm', 'step': '1', 'min': '0', 'inputmode': 'numeric', 'placeholder': 'Ej: 20000'}),
+            'hora_fin':     forms.NumberInput(attrs={'class': 'form-control form-control-sm', 'step': '1', 'min': '0', 'inputmode': 'numeric', 'placeholder': 'Ej: 20020'}),
+            'combustible':  forms.NumberInput(attrs={'class': 'form-control form-control-sm', 'step': '0.01', 'min': '0', 'placeholder': '0.00'}),
+            'observacion':  forms.Textarea(attrs={'class': 'form-control form-control-sm', 'rows': 2}),
         }
 
     def __init__(self, proyecto=None, maquinaria=None, validar_horometro=False, *args, **kwargs):
         super().__init__(*args, **kwargs)
         if not self.instance.pk:
             self.initial.setdefault('fecha', date.today().strftime('%Y-%m-%d'))
-        from django.db.models import Count
-        from apps.presupuesto.models import Partida, InsumoPresupuesto
         self.validar_horometro = validar_horometro
+        self._maquinaria_ctx   = maquinaria
         self.fields['maquinaria'].queryset    = Maquinaria.objects.filter(activo=True)
         self.fields['maquinaria'].empty_label = '— Seleccionar máquina —'
         if maquinaria:
             self.fields['maquinaria'].initial  = maquinaria
             self.fields['maquinaria'].required = True
-            # Máquina fija por contexto (se entró desde la ficha de esa máquina): ya no
-            # se elige por dropdown, viaja oculta y se muestra como texto de solo lectura.
+            # Máquina fija por contexto (se entró desde la ficha): oculta.
             self.fields['maquinaria'].widget = forms.HiddenInput()
-        if proyecto:
-            self.fields['partida'].queryset = (
-                Partida.objects
-                .annotate(n_hijos=Count('hijos'))
-                .filter(presupuesto__proyecto=proyecto, n_hijos=0)
-                .order_by('orden')
-            )
-            self.fields['insumo'].queryset = (
-                InsumoPresupuesto.objects
-                .filter(presupuesto__proyecto=proyecto)
-                .order_by('codigo')
-            )
-        else:
-            self.fields['insumo'].queryset = InsumoPresupuesto.objects.none()
-        self.fields['partida'].required    = False
-        self.fields['partida'].empty_label = '— Sin partida —'
-        self.fields['insumo'].required     = False
-        self.fields['insumo'].empty_label  = '— Sin insumo —'
-        self.fields['hora_entrada'].required = False
-        self.fields['hora_salida'].required  = False
+        self.fields['hora_inicio'].required = False
+        self.fields['hora_fin'].required    = False
+        self.fields['combustible'].required = False
+        self.fields['numero_parte'].required = False  # si viene vacío, save() autocalcula
 
     def clean(self):
         cleaned = super().clean()
-        if self.validar_horometro:
-            maq     = cleaned.get('maquinaria')
-            entrada = cleaned.get('hora_entrada')
-            salida  = cleaned.get('hora_salida')
-
-            # Dentro del mismo turno: la salida nunca puede ser menor a la entrada
-            # (igual sí es válido — turno de 0 horas).
-            if entrada is not None and salida is not None and salida < entrada:
-                self.add_error('hora_salida', 'El horómetro de salida no puede ser menor al de entrada.')
-
-            if maq and entrada is not None:
-                from django.db.models import Max
-                qs = RegistroMaquinaria.objects.filter(maquinaria=maq)
-                if self.instance.pk:
-                    qs = qs.exclude(pk=self.instance.pk)
-                ultimo_salida = qs.aggregate(m=Max('hora_salida'))['m']
-                if ultimo_salida is not None and entrada < ultimo_salida:
-                    self.add_error(
-                        'hora_entrada',
-                        f'El horómetro de entrada debe ser mayor o igual a {ultimo_salida} '
-                        f'(último horómetro de salida registrado para esta máquina).'
-                    )
+        if not self.validar_horometro:
+            return cleaned
+        ini = cleaned.get('hora_inicio')
+        fin = cleaned.get('hora_fin')
+        if ini is not None and fin is not None and fin < ini:
+            self.add_error('hora_fin', 'El horómetro final no puede ser menor al inicial.')
+        # El horómetro de la máquina nunca retrocede: el inicio del turno N
+        # debe ser ≥ al horómetro final del turno N−1 (misma máquina).
+        maq = cleaned.get('maquinaria') or self._maquinaria_ctx
+        if maq and ini is not None:
+            qs = (RegistroMaquinaria.objects
+                  .filter(maquinaria=maq, hora_fin__isnull=False)
+                  .order_by('-numero_turno', '-pk'))
+            if self.instance.pk:
+                qs = qs.exclude(pk=self.instance.pk)
+            previo = qs.first()
+            if previo and previo.hora_fin is not None and ini < previo.hora_fin:
+                self.add_error(
+                    'hora_inicio',
+                    f'El horómetro inicial debe ser ≥ {previo.hora_fin} '
+                    f'(horómetro final del Turno {previo.numero_turno}).'
+                )
         return cleaned
 
 

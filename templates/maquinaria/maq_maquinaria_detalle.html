@@ -13,17 +13,27 @@
     <a href="{% url 'maquinaria:maq_principal' proyecto.pk %}" class="btn-back">
       <i class="bi bi-chevron-left"></i> Maquinaria
     </a>
-    <h4><i class="bi bi-truck me-2"></i>{{ maquinaria.nombre }}</h4>
-    <div style="display:inline-block;font-size:.84rem;background:#dcfce7;color:#166534;padding:.4rem .8rem;border-radius:10px;user-select:none;margin-top:.35rem">
+    <h4 class="d-flex align-items-center gap-2 mb-1">
+      <i class="bi bi-truck"></i>{{ maquinaria.nombre }}
+      <span class="badge" style="background:#eff6ff;color:#1d4ed8;font-size:.82rem;padding:.4em .7em">
+        COD <strong>{{ maquinaria.codigo }}</strong>
+      </span>
+      {% if maquinaria.activo %}
+      <span class="badge" style="background:#dcfce7;color:#15803d;font-size:.68rem;padding:.3em .55em">ACTIVO</span>
+      {% else %}
+      <span class="badge bg-secondary" style="font-size:.68rem;padding:.3em .55em">INACTIVO</span>
+      {% endif %}
+    </h4>
+    <div style="display:inline-block;font-size:.82rem;background:#f3f4f6;color:#374151;padding:.35rem .75rem;border-radius:8px;user-select:none">
       {% if maquinaria.placa %}<code style="background:transparent;padding:0;color:inherit;font-weight:600">{{ maquinaria.placa }}</code> &nbsp;·&nbsp;{% endif %}
       {% if maquinaria.propietario_razon_social %}{{ maquinaria.propietario_razon_social }} &nbsp;·&nbsp;{% endif %}
-      Total: <strong>{{ total_hm|floatformat:2 }} HM</strong>
+      Total: <strong style="color:#2563eb">{{ total_hm|floatformat:2 }} HM</strong>
     </div>
   </div>
   <div class="d-flex gap-2">
-    <a href="{% url 'maquinaria:maq_registro_crear' proyecto.pk maquinaria.pk %}" class="btn btn-primary btn-sm">
-      <i class="bi bi-plus-lg me-1"></i>Nuevo turno
-    </a>
+    <button type="button" class="btn btn-primary btn-sm" data-bs-toggle="modal" data-bs-target="#modal-nuevo-turno">
+      <i class="bi bi-plus-lg me-1"></i>Turno {{ siguiente_turno }}
+    </button>
     <button class="btn btn-outline-primary btn-sm" data-bs-toggle="modal" data-bs-target="#modalLiq">
       <i class="bi bi-file-earmark-plus me-1"></i>Nueva Liquidación
     </button>
@@ -42,8 +52,9 @@
 {% endfor %}
 {% endif %}
 
-{# ── Datos de la máquina ────────────────────────────────── #}
+{# ── Datos de la máquina (orden del formulario A-M) ───────── #}
 <div class="row g-3 mb-4">
+  {# Identificación: Equipo, Marca, Modelo, Placa #}
   <div class="col-md-4">
     <div class="card h-100">
       <div class="card-header py-2 px-3" style="font-size:.8rem;font-weight:700;text-transform:uppercase;letter-spacing:.05em;color:#6b7280">
@@ -51,22 +62,19 @@
       </div>
       <div class="card-body" style="font-size:.84rem">
         <div class="row g-1">
-          {% if maquinaria.tipo_equipo %}
-          <div class="col-5 text-muted">Tipo</div><div class="col-7 fw-semibold">{{ maquinaria.get_tipo_equipo_display }}</div>
-          {% endif %}
-          {% if maquinaria.marca %}
-          <div class="col-5 text-muted">Marca</div><div class="col-7">{{ maquinaria.marca }}</div>
-          {% endif %}
-          {% if maquinaria.modelo %}
-          <div class="col-5 text-muted">Modelo</div><div class="col-7">{{ maquinaria.modelo }}</div>
-          {% endif %}
-          {% if maquinaria.placa %}
-          <div class="col-5 text-muted">Placa</div><div class="col-7"><code>{{ maquinaria.placa }}</code></div>
-          {% endif %}
+          <div class="col-5 text-muted">Equipo</div>
+          <div class="col-7 fw-semibold">{{ maquinaria.get_tipo_equipo_display|default:"—" }}</div>
+          <div class="col-5 text-muted">Marca</div>
+          <div class="col-7">{{ maquinaria.marca|default:"—" }}</div>
+          <div class="col-5 text-muted">Modelo</div>
+          <div class="col-7">{{ maquinaria.modelo|default:"—" }}</div>
+          <div class="col-5 text-muted">Placa</div>
+          <div class="col-7">{% if maquinaria.placa %}<code>{{ maquinaria.placa }}</code>{% else %}—{% endif %}</div>
         </div>
       </div>
     </div>
   </div>
+  {# Contrato: Costo, Modalidad, Propietario (razón social + doc + celular + dirección), Operador #}
   <div class="col-md-4">
     <div class="card h-100">
       <div class="card-header py-2 px-3" style="font-size:.8rem;font-weight:700;text-transform:uppercase;letter-spacing:.05em;color:#6b7280">
@@ -74,32 +82,27 @@
       </div>
       <div class="card-body" style="font-size:.84rem">
         <div class="row g-1">
-          {% if maquinaria.propietario_razon_social %}
-          <div class="col-5 text-muted">Propietario</div><div class="col-7">{{ maquinaria.propietario_razon_social }}</div>
-          {% endif %}
-          {% if maquinaria.propietario_documento %}
-          <div class="col-5 text-muted">RUC / DNI</div><div class="col-7"><code>{{ maquinaria.propietario_documento }}</code></div>
-          {% endif %}
-          {% if maquinaria.propietario_celular %}
-          <div class="col-5 text-muted">Celular</div><div class="col-7">{{ maquinaria.propietario_celular }}</div>
-          {% endif %}
-          {% if maquinaria.propietario_direccion %}
-          <div class="col-5 text-muted">Dirección</div><div class="col-7">{{ maquinaria.propietario_direccion }}</div>
-          {% endif %}
-          {% if maquinaria.operador %}
-          <div class="col-5 text-muted">Operador</div><div class="col-7">{{ maquinaria.operador }}</div>
-          {% endif %}
-          {% if maquinaria.modalidad_costo %}
-          <div class="col-5 text-muted">Modalidad</div><div class="col-7">{{ maquinaria.get_modalidad_costo_display }}</div>
-          {% endif %}
-          {% if maquinaria.costo %}
-          <div class="col-5 text-muted">Tarifa</div>
-          <div class="col-7 fw-semibold" style="color:#2563eb">S/ {{ maquinaria.costo|floatformat:2 }}{% if maquinaria.modalidad_costo == 'SECA' %}/hr{% endif %}</div>
-          {% endif %}
+          <div class="col-5 text-muted">Costo</div>
+          <div class="col-7 fw-semibold" style="color:#2563eb">
+            {% if maquinaria.costo %}S/ {{ maquinaria.costo|floatformat:2 }}{% if maquinaria.modalidad_costo == 'SECA' %}/hr{% endif %}{% else %}—{% endif %}
+          </div>
+          <div class="col-5 text-muted">Modalidad</div>
+          <div class="col-7">{{ maquinaria.get_modalidad_costo_display|default:"—" }}</div>
+          <div class="col-5 text-muted">Propietario</div>
+          <div class="col-7">{{ maquinaria.propietario_razon_social|default:"—" }}</div>
+          <div class="col-5 text-muted">RUC / DNI</div>
+          <div class="col-7">{% if maquinaria.propietario_documento %}<code>{{ maquinaria.propietario_documento }}</code>{% else %}—{% endif %}</div>
+          <div class="col-5 text-muted">Celular</div>
+          <div class="col-7">{{ maquinaria.propietario_celular|default:"—" }}</div>
+          <div class="col-5 text-muted">Dirección</div>
+          <div class="col-7">{{ maquinaria.propietario_direccion|default:"—" }}</div>
+          <div class="col-5 text-muted">Operador</div>
+          <div class="col-7 fw-semibold">{{ maquinaria.operador|default:"—" }}</div>
         </div>
       </div>
     </div>
   </div>
+  {# Fechas en obra: Llegada, Reinicio, Salida #}
   <div class="col-md-4">
     <div class="card h-100">
       <div class="card-header py-2 px-3" style="font-size:.8rem;font-weight:700;text-transform:uppercase;letter-spacing:.05em;color:#6b7280">
@@ -107,115 +110,50 @@
       </div>
       <div class="card-body" style="font-size:.84rem">
         <div class="row g-1">
-          {% if maquinaria.fecha_llegada %}
-          <div class="col-5 text-muted">Llegada</div><div class="col-7">{{ maquinaria.fecha_llegada|date:"d/m/Y" }}</div>
-          {% endif %}
-          {% if maquinaria.fecha_reinicio %}
-          <div class="col-5 text-muted">Reinicio</div><div class="col-7">{{ maquinaria.fecha_reinicio|date:"d/m/Y" }}</div>
-          {% endif %}
-          {% if maquinaria.fecha_salida_obra %}
-          <div class="col-5 text-muted">Salida</div><div class="col-7">{{ maquinaria.fecha_salida_obra|date:"d/m/Y" }}</div>
-          {% endif %}
+          <div class="col-5 text-muted">Llegada</div>
+          <div class="col-7">{{ maquinaria.fecha_llegada|date:"d/m/Y"|default:"—" }}</div>
+          <div class="col-5 text-muted">Reinicio</div>
+          <div class="col-7">{{ maquinaria.fecha_reinicio|date:"d/m/Y"|default:"—" }}</div>
+          <div class="col-5 text-muted">Salida</div>
+          <div class="col-7">{{ maquinaria.fecha_salida_obra|date:"d/m/Y"|default:"—" }}</div>
         </div>
       </div>
     </div>
   </div>
 </div>
 
-{# ── Liquidaciones ───────────────────────────────────────── #}
-<h6 style="font-size:.78rem;font-weight:700;text-transform:uppercase;letter-spacing:.05em;color:#6b7280" class="mb-2">
-  Liquidaciones
-</h6>
-{% if liquidaciones %}
-<div class="card mb-4">
-  <div class="card-body p-0">
-    <table class="table-modern">
-      <thead>
-        <tr>
-          <th>N° Liquidación</th>
-          <th>Período</th>
-          <th class="text-end">Total HM</th>
-          <th class="text-center">Monto a pagar</th>
-          <th class="text-center">Estado</th>
-          <th class="text-center">Partes</th>
-          <th></th>
-        </tr>
-      </thead>
-      <tbody>
-        {% for liq in liquidaciones %}
-        <tr>
-          <td class="fw-semibold" style="font-size:.85rem">LIQ-{{ liq.numero|stringformat:"03d" }}</td>
-          <td style="font-size:.85rem">{{ liq.periodo|date:"F Y" }}</td>
-          <td class="text-end fw-semibold" style="color:#2563eb;font-size:.85rem">
-            {{ liq.total_hm|floatformat:2|default:"0.00" }}
-          </td>
-          <td class="text-center fw-semibold" style="font-size:.85rem">
-            {% if liq.maquinaria.costo %}S/ —{% else %}—{% endif %}
-          </td>
-          <td class="text-center">
-            {% if liq.estado == 'ABIERTA' %}
-            <span class="badge" style="background:#dcfce7;color:#15803d;font-size:.7rem">Abierta</span>
-            {% else %}
-            <span class="badge bg-secondary" style="font-size:.7rem">Cerrada</span>
-            {% endif %}
-          </td>
-          <td class="text-center" style="font-size:.84rem">{{ liq.n_partes }}</td>
-          <td class="text-end">
-            <a href="{% url 'maquinaria:liquidacion_detalle' liq.pk %}"
-               class="btn btn-outline-primary btn-sm py-0 px-2" style="font-size:.75rem"
-               title="Ver el parte diario imprimible de esta liquidación">
-              <i class="bi bi-eye me-1"></i>Ver parte diario
-            </a>
-          </td>
-        </tr>
-        {% endfor %}
-      </tbody>
-    </table>
-  </div>
-</div>
-{% else %}
-<div class="card mb-4">
-  <div class="text-center py-4 text-muted" style="font-size:.85rem">
-    <i class="bi bi-file-earmark-text d-block mb-2" style="font-size:1.8rem;opacity:.3"></i>
-    Sin liquidaciones aún. Crea una para comenzar a registrar partes diarios.
-  </div>
-</div>
-{% endif %}
-
 {# ── Registros sin liquidación (legado) ─────────────────── #}
 {% if sin_liq %}
 <h6 style="font-size:.78rem;font-weight:700;text-transform:uppercase;letter-spacing:.05em;color:#6b7280" class="mb-2">
   Registros sin liquidación
 </h6>
-<div class="alert alert-warning d-flex flex-wrap align-items-center gap-3 py-2 px-3 mb-2" style="font-size:.8rem">
-  <i class="bi bi-exclamation-triangle"></i>
-  <span>No pertenecen a ninguna liquidación — no cuentan en el "Total HM" de ninguna fila de arriba.</span>
-  <span class="ms-auto d-flex gap-3 flex-wrap">
-    <span><strong>{{ sin_liq_resumen.n_turnos }}</strong> turno{{ sin_liq_resumen.n_turnos|pluralize }}</span>
-    <span><strong>{{ sin_liq_resumen.total_hm|floatformat:2 }}</strong> HM</span>
-    {% if sin_liq_resumen.desde %}
-    <span>{{ sin_liq_resumen.desde|date:"d/m/Y" }} — {{ sin_liq_resumen.hasta|date:"d/m/Y" }}</span>
-    {% endif %}
-  </span>
-</div>
 <div class="card">
   <div class="card-body p-0">
     <table class="table-modern">
       <thead>
         <tr>
-          <th>Fecha</th><th>Entrada</th><th>Salida</th>
-          <th class="text-end">HM</th><th>Operador</th><th>Observación</th><th></th>
+          <th style="width:70px">Turno</th>
+          <th style="width:70px">N° Parte</th>
+          <th style="width:90px">Fecha</th>
+          <th class="text-end" style="width:100px">Horómetro ini.</th>
+          <th class="text-end" style="width:100px">Horómetro fin.</th>
+          <th class="text-end" style="width:80px">Total hora</th>
+          <th class="text-end" style="width:90px">Petróleo (gal)</th>
+          <th>Observaciones</th>
+          <th style="width:40px"></th>
         </tr>
       </thead>
       <tbody>
         {% for r in sin_liq %}
         <tr>
+          <td class="fw-semibold" style="color:#4f46e5;font-size:.83rem">{% if r.numero_turno %}Turno {{ r.numero_turno }}{% else %}—{% endif %}</td>
+          <td class="fw-semibold" style="color:#1d4ed8;font-size:.83rem">{{ r.numero_parte|default:"—" }}</td>
           <td style="font-size:.83rem">{{ r.fecha|date:"d/m/Y" }}</td>
-          <td style="font-size:.83rem">{{ r.hora_entrada|time:"H:i"|default:"—" }}</td>
-          <td style="font-size:.83rem">{{ r.hora_salida|time:"H:i"|default:"—" }}</td>
+          <td class="text-end" style="font-size:.83rem">{% if r.hora_inicio is not None %}{{ r.hora_inicio|floatformat:2 }}{% else %}—{% endif %}</td>
+          <td class="text-end" style="font-size:.83rem">{% if r.hora_fin is not None %}{{ r.hora_fin|floatformat:2 }}{% else %}—{% endif %}</td>
           <td class="text-end fw-semibold" style="color:#2563eb;font-size:.85rem">{{ r.horas|floatformat:2 }}</td>
-          <td style="font-size:.82rem">{{ r.operador|default:"—" }}</td>
-          <td style="font-size:.78rem;color:#6b7280">{{ r.observacion|truncatechars:40|default:"—" }}</td>
+          <td class="text-end" style="font-size:.83rem">{% if r.combustible %}{{ r.combustible|floatformat:2 }}{% else %}—{% endif %}</td>
+          <td style="font-size:.78rem;color:#6b7280">{{ r.observacion|truncatechars:60|default:"—" }}</td>
           <td class="text-end">
             <a href="{% url 'maquinaria:maq_registro_editar' r.pk %}"
                class="btn-tbl" title="Editar"><i class="bi bi-pencil"></i></a>
@@ -227,6 +165,182 @@
   </div>
 </div>
 {% endif %}
+
+{# ── Modal Nuevo Turno ──────────────────────────────────── #}
+<div class="modal fade" id="modal-nuevo-turno" tabindex="-1" aria-hidden="true">
+  <div class="modal-dialog modal-lg modal-dialog-scrollable">
+    <div class="modal-content">
+      <div class="modal-header py-2 d-flex align-items-center gap-3">
+        <h6 class="modal-title mb-0" style="font-size:1rem">
+          <i class="bi bi-clock-history me-2" style="color:#4f46e5"></i>Turno {{ siguiente_turno }} — <span class="fw-semibold">{{ maquinaria.nombre }}</span>
+        </h6>
+        <span class="badge" style="background:#eff6ff;color:#1d4ed8;font-size:.82rem;padding:.4em .7em">
+          N° Parte <strong>{{ siguiente_parte }}</strong>
+        </span>
+        {% if hora_minima is not None %}
+        <span class="badge" style="background:#fef3c7;color:#92400e;font-size:.78rem;padding:.35em .6em" title="Horómetro final del turno anterior">
+          <i class="bi bi-arrow-up-right"></i> Min. {{ hora_minima|floatformat:2 }}
+        </span>
+        {% endif %}
+        <button type="button" class="btn-close btn-sm ms-auto" data-bs-dismiss="modal"></button>
+      </div>
+      <div class="modal-body">
+        <form id="form-nuevo-turno" class="form-compact"
+              action="{% url 'maquinaria:maq_registro_crear' proyecto.pk maquinaria.pk %}" method="post">
+          {% csrf_token %}
+          {{ form_turno.maquinaria }}
+
+          <div class="card mb-3">
+            <div class="card-header py-2" style="background:#f8fafc;font-size:.82rem;font-weight:700">
+              <i class="bi bi-info-circle me-1"></i> Datos generales
+            </div>
+            <div class="card-body">
+              <div class="row g-2">
+                <div class="col-sm-6">
+                  <label class="form-label">Empresa</label>
+                  <div class="form-control form-control-sm" style="background:#f8f9fa;color:#374151">
+                    {{ empresa.razon_social|default:"—" }}
+                  </div>
+                </div>
+                <div class="col-sm-6">
+                  <label class="form-label">Máquina</label>
+                  <div class="form-control form-control-sm" style="background:#f8f9fa;color:#374151">
+                    {{ maquinaria.get_tipo_equipo_display|default:"" }}
+                    {{ maquinaria.marca|default:"" }}
+                    {% if maquinaria.placa %}{{ maquinaria.placa }}{% endif %}
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="card mb-3">
+            <div class="card-header py-2" style="background:#f8fafc;font-size:.82rem;font-weight:700">
+              <i class="bi bi-clock-history me-1"></i> Datos del turno
+            </div>
+            <div class="card-body">
+              <div class="row g-2">
+                <div class="col-sm-3">
+                  <label class="form-label">N° Parte</label>
+                  {{ form_turno.numero_parte }}
+                </div>
+                <div class="col-sm-3">
+                  <label class="form-label">Fecha</label>
+                  {{ form_turno.fecha }}
+                </div>
+                <div class="col-sm-3">
+                  <label class="form-label">Horómetro inicial</label>
+                  {{ form_turno.hora_inicio }}
+                  {% if hora_minima is not None %}
+                  <div class="form-text" style="font-size:.72rem;color:#92400e">
+                    Mín. {{ hora_minima|floatformat:2 }} (horómetro final del Turno anterior)
+                  </div>
+                  {% endif %}
+                </div>
+                <div class="col-sm-3">
+                  <label class="form-label">Horómetro final</label>
+                  {{ form_turno.hora_fin }}
+                </div>
+                <div class="col-sm-4">
+                  <label class="form-label">Petróleo (gal)</label>
+                  {{ form_turno.combustible }}
+                </div>
+                <div class="col-sm-4">
+                  <label class="form-label">Total hora</label>
+                  <div id="turno-total-hora" class="form-control form-control-sm fw-semibold" style="background:#eff6ff;color:#1d4ed8">
+                    —
+                  </div>
+                </div>
+              </div>
+              <div class="mt-3">
+                <label class="form-label">Observaciones</label>
+                {{ form_turno.observacion }}
+              </div>
+            </div>
+          </div>
+
+          <div id="turno-err" class="alert alert-danger py-2" style="display:none;font-size:.85rem"></div>
+        </form>
+      </div>
+      <div class="modal-footer py-2">
+        <button type="button" class="btn btn-outline-secondary btn-sm" data-bs-dismiss="modal">Cancelar</button>
+        <button type="button" class="btn btn-primary btn-sm" id="btn-guardar-turno">
+          <i class="bi bi-check-lg me-1"></i>Registrar turno
+        </button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+// Handler aislado para el botón Guardar turno
+(function registrarGuardarTurno() {
+  const URL = "{% url 'maquinaria:maq_registro_crear' proyecto.pk maquinaria.pk %}";
+  function getCsrf() {
+    const m = document.cookie.match(/csrftoken=([^;]+)/);
+    return m ? decodeURIComponent(m[1]) : '';
+  }
+  const btn = document.getElementById('btn-guardar-turno');
+  if (!btn) { console.error('[turno] btn no existe'); return; }
+  btn.addEventListener('click', function (ev) {
+    try {
+      ev.preventDefault();
+      const form = document.getElementById('form-nuevo-turno');
+      const err  = document.getElementById('turno-err');
+      if (err) { err.style.display = 'none'; err.textContent = ''; }
+      btn.disabled = true;
+      const fd = new FormData(form);
+      fetch(URL, {
+        method: 'POST',
+        headers: { 'X-CSRFToken': getCsrf(), 'X-Requested-With': 'XMLHttpRequest' },
+        body: fd,
+      })
+      .then(r => r.json().then(d => ({ status: r.status, data: d })))
+      .then(({ status, data }) => {
+        if (data && data.ok) { window.location.reload(); return; }
+        let msg = 'Revisa los campos marcados.';
+        if (data && data.errors) {
+          const errs = [];
+          for (const [k, v] of Object.entries(data.errors)) errs.push(k + ': ' + v.join(', '));
+          msg = errs.join('\n');
+        }
+        if (err) { err.textContent = msg; err.style.display = 'block'; }
+        btn.disabled = false;
+      })
+      .catch(e => {
+        console.error('[turno] fetch:', e);
+        if (err) { err.textContent = 'Error de red: ' + e.message; err.style.display = 'block'; }
+        btn.disabled = false;
+      });
+    } catch (ex) {
+      console.error('[turno] handler threw:', ex);
+      btn.disabled = false;
+    }
+  });
+})();
+
+// Cálculo de Total hora = Horómetro final − Horómetro inicial (sin autofill).
+(function () {
+  const ini = document.querySelector('#form-nuevo-turno [name="hora_inicio"]');
+  const fin = document.querySelector('#form-nuevo-turno [name="hora_fin"]');
+  const out = document.getElementById('turno-total-hora');
+  function num(v) {
+    if (v === '' || v == null) return null;
+    const n = Number(v);
+    return isFinite(n) ? n : null;
+  }
+  function recalc() {
+    if (!out) return;
+    const a = num(ini && ini.value);
+    const b = num(fin && fin.value);
+    if (a == null || b == null || b < a) { out.textContent = '—'; return; }
+    out.textContent = (b - a).toFixed(2);
+  }
+  if (ini) ini.addEventListener('input', recalc);
+  if (fin) fin.addEventListener('input', recalc);
+  recalc();
+})();
+</script>
 
 {# ── Modal Nueva Liquidación ─────────────────────────────── #}
 <div class="modal fade" id="modalLiq" tabindex="-1" aria-hidden="true">

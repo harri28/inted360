@@ -170,12 +170,21 @@ def _back_ctx(request, obj=None):
 
 @requiere('puede_gestionar_maquinaria')
 def maquinaria_crear(request):
+    """Alta de una máquina. Responde JSON si la petición es AJAX (modal
+    flotante en maq_principal); renderiza la página completa si no."""
+    from django.http import JsonResponse
     initial = {'codigo': _siguiente_codigo_maq()}
     form    = MaquinariaForm(request.POST or None, initial=initial)
+    es_ajax = request.headers.get('X-Requested-With') == 'XMLHttpRequest'
     if form.is_valid():
         obj = form.save()
+        if es_ajax:
+            return JsonResponse({'ok': True, 'pk': obj.pk, 'codigo': obj.codigo, 'nombre': obj.nombre})
         messages.success(request, 'Equipo/maquinaria creado.')
         return _volver_a_maquinaria(request, maquinaria_pk=obj.pk)
+    if es_ajax and request.method == 'POST':
+        errores = {k: [str(e) for e in v] for k, v in form.errors.items()}
+        return JsonResponse({'ok': False, 'errors': errores}, status=400)
     ctx = {'form': form, 'titulo': 'Nueva Maquinaria', **_back_ctx(request)}
     return render(request, 'maquinaria/maquinaria_form.html', ctx)
 
@@ -757,6 +766,7 @@ def asistencia_exportar(request, proyecto_id):
 def maq_principal(request, proyecto_id):
     """Página principal de Maquinaria: catálogo de máquinas + uso (HM/turnos) en este proyecto."""
     proyecto = get_object_or_404(Proyecto, pk=proyecto_id)
+    q = (request.GET.get('q') or '').strip()
     maquinas = (
         Maquinaria.objects.filter(activo=True)
         .annotate(
@@ -765,11 +775,49 @@ def maq_principal(request, proyecto_id):
         )
         .order_by('codigo')
     )
+    if q:
+        maquinas = maquinas.filter(
+            Q(codigo__icontains=q) |
+            Q(nombre__icontains=q) |
+            Q(marca__icontains=q) |
+            Q(modelo__icontains=q) |
+            Q(placa__icontains=q) |
+            Q(tipo_equipo__icontains=q)
+        )
     total_hm_proyecto = RegistroMaquinaria.objects.filter(proyecto=proyecto).aggregate(t=Sum('horas'))['t'] or 0
+    form_maq = MaquinariaForm(initial={'codigo': _siguiente_codigo_maq()})
+
+    # Sugerencias para los dropdowns "con botón Nueva" (Modalidad / Equipo / Marca).
+    # Devuelven lista de (value, label):
+    #   - choices hardcodeadas: value=code, label=display ("MENSUAL", "Mensual (tarifa fija)")
+    #   - valores custom en DB que no están en choices: value=label=texto tal cual
+    # Esto permite que la lógica interna que compara contra 'MENSUAL'/'SECA' siga
+    # funcionando para los valores estándar.
+    from .models import TIPOS_EQUIPO, MODALIDADES_COSTO
+    def _combinar(choices, campo):
+        mapping = dict(choices)
+        out = list(choices)  # (code, display)
+        codes_conocidos = set(mapping.keys())
+        for v in (Maquinaria.objects.exclude(**{f'{campo}__in': ['', None]})
+                  .values_list(campo, flat=True).distinct()):
+            if v and v not in codes_conocidos and v not in {c for c, _ in out}:
+                out.append((v, v))  # custom
+        return out
+
+    sug_equipo    = _combinar(TIPOS_EQUIPO, 'tipo_equipo')
+    sug_modalidad = _combinar(MODALIDADES_COSTO, 'modalidad_costo')
+    sug_marca     = sorted({m for m in Maquinaria.objects.exclude(marca='')
+                            .values_list('marca', flat=True).distinct() if m})
+
     return render(request, 'maquinaria/maq_principal.html', {
         'proyecto':          proyecto,
         'maquinas':          maquinas,
         'total_hm_proyecto': total_hm_proyecto,
+        'q':                 q,
+        'form':              form_maq,
+        'sug_equipo':        sug_equipo,
+        'sug_modalidad':     sug_modalidad,
+        'sug_marca':         sug_marca,
     })
 
 
@@ -820,6 +868,30 @@ def maq_detalle_maquinaria(request, proyecto_id, maq_pk):
     )
 
     import datetime
+    from apps.configuracion.models import ConfigEmpresa
+    ultimo = (RegistroMaquinaria.objects
+              .filter(maquinaria=maquinaria)
+              .order_by('-numero_parte').values_list('numero_parte', flat=True).first() or 0)
+    siguiente_parte = ultimo + 1
+    ultimo_turno = (RegistroMaquinaria.objects
+                    .filter(maquinaria=maquinaria)
+                    .order_by('-numero_turno').values_list('numero_turno', flat=True).first() or 0)
+    siguiente_turno = ultimo_turno + 1
+    # Horómetro mínimo del turno nuevo = horómetro final del último turno de esa máquina.
+    hora_minima = (RegistroMaquinaria.objects
+                   .filter(maquinaria=maquinaria, hora_fin__isnull=False)
+                   .order_by('-numero_turno', '-pk')
+                   .values_list('hora_fin', flat=True).first())
+    # Form para el modal "Turno N" (en la misma pantalla)
+    form_turno = RegistroMaquinariaForm(
+        proyecto=proyecto, maquinaria=maquinaria,
+        initial={
+            'fecha':        datetime.date.today(),
+            'numero_parte': siguiente_parte,
+            'hora_inicio':  hora_minima,  # preseleccionamos con el horómetro previo
+        },
+    )
+
     return render(request, 'maquinaria/maq_maquinaria_detalle.html', {
         'proyecto':     proyecto,
         'maquinaria':   maquinaria,
@@ -828,6 +900,11 @@ def maq_detalle_maquinaria(request, proyecto_id, maq_pk):
         'sin_liq_resumen': sin_liq_resumen,
         'total_hm':     total_hm,
         'hoy':          datetime.date.today().strftime('%Y-%m'),
+        'form_turno':      form_turno,
+        'siguiente_parte': siguiente_parte,
+        'siguiente_turno': siguiente_turno,
+        'hora_minima':     hora_minima,
+        'empresa':         ConfigEmpresa.get(),
     })
 
 
@@ -940,15 +1017,33 @@ def resumen_mensual(request, proyecto_id):
 @requiere('puede_gestionar_maquinaria')
 @proyecto_visible
 def maq_registro_crear(request, proyecto_id, maq_pk=None):
+    from django.http import JsonResponse
     proyecto = get_object_or_404(Proyecto, pk=proyecto_id)
     maquinaria_fija = get_object_or_404(Maquinaria, pk=maq_pk) if maq_pk else None
+    # Preview del siguiente N° de parte (para preseleccionar en el input editable)
+    siguiente_parte_initial = None
+    hora_minima_initial = None
+    if maquinaria_fija:
+        ultimo = (RegistroMaquinaria.objects
+                  .filter(maquinaria=maquinaria_fija)
+                  .order_by('-numero_parte').values_list('numero_parte', flat=True).first() or 0)
+        siguiente_parte_initial = ultimo + 1
+        hora_minima_initial = (RegistroMaquinaria.objects
+                               .filter(maquinaria=maquinaria_fija, hora_fin__isnull=False)
+                               .order_by('-numero_turno', '-pk')
+                               .values_list('hora_fin', flat=True).first())
     form     = RegistroMaquinariaForm(
         proyecto=proyecto,
         maquinaria=maquinaria_fija,
         validar_horometro=True,
         data=request.POST or None,
-        initial={'fecha': __import__('datetime').date.today()},
+        initial={
+            'fecha':        __import__('datetime').date.today(),
+            'numero_parte': siguiente_parte_initial,
+            'hora_inicio':  hora_minima_initial,
+        },
     )
+    es_ajax = request.headers.get('X-Requested-With') == 'XMLHttpRequest'
     if form.is_valid():
         reg = form.save(commit=False)
         reg.proyecto = proyecto
@@ -963,6 +1058,8 @@ def maq_registro_crear(request, proyecto_id, maq_pk=None):
                 periodo__year=reg.fecha.year, periodo__month=reg.fecha.month,
             ).first()
         reg.save()
+        if es_ajax:
+            return JsonResponse({'ok': True, 'pk': reg.pk, 'numero_parte': reg.numero_parte})
         if maq and not reg.liquidacion_id:
             messages.warning(
                 request,
@@ -974,20 +1071,39 @@ def maq_registro_crear(request, proyecto_id, maq_pk=None):
         if maq:
             return redirect('maquinaria:maq_detalle_maquinaria', proyecto_id=proyecto_id, maq_pk=maq.pk)
         return redirect('maquinaria:maq_principal', proyecto_id=proyecto_id)
-    # Último horómetro de salida registrado para esta máquina (si existe)
-    ultimo_horometro = None
+    if es_ajax and request.method == 'POST':
+        errores = {k: [str(e) for e in v] for k, v in form.errors.items()}
+        return JsonResponse({'ok': False, 'errors': errores}, status=400)
+    # Datos de contexto para el header del form (sólo cuando hay máquina fija)
+    from apps.configuracion.models import ConfigEmpresa
+    empresa = ConfigEmpresa.get()
+    siguiente_parte = None
+    siguiente_turno = None
+    hora_minima = None
     if maquinaria_fija:
-        from django.db.models import Max
-        ultimo_horometro = RegistroMaquinaria.objects.filter(
+        ultimo = RegistroMaquinaria.objects.filter(
             maquinaria=maquinaria_fija
-        ).aggregate(m=Max('hora_salida'))['m']
+        ).order_by('-numero_parte').values_list('numero_parte', flat=True).first() or 0
+        siguiente_parte = ultimo + 1
+        ultimo_turno = RegistroMaquinaria.objects.filter(
+            maquinaria=maquinaria_fija
+        ).order_by('-numero_turno').values_list('numero_turno', flat=True).first() or 0
+        siguiente_turno = ultimo_turno + 1
+        hora_minima = (RegistroMaquinaria.objects
+                       .filter(maquinaria=maquinaria_fija, hora_fin__isnull=False)
+                       .order_by('-numero_turno', '-pk')
+                       .values_list('hora_fin', flat=True).first())
 
     return render(request, 'maquinaria/maq_registro_form.html', {
         'form':             form,
         'proyecto':         proyecto,
         'maquinaria_fija':  maquinaria_fija,
-        'ultimo_horometro': ultimo_horometro,
-        'titulo':           f'Nuevo Turno — {maquinaria_fija.nombre} ({maquinaria_fija.codigo})' if maquinaria_fija else 'Nuevo Registro de Maquinaria',
+        'empresa':          empresa,
+        'siguiente_parte':  siguiente_parte,
+        'siguiente_turno':  siguiente_turno,
+        'hora_minima':      hora_minima,
+        'titulo':           (f'Turno {siguiente_turno} — {maquinaria_fija.nombre}'
+                             if maquinaria_fija else 'Nuevo Registro de Maquinaria'),
     })
 
 
@@ -1156,4 +1272,10 @@ def consulta_documento(request):
         # Estos solo vienen si el plan de Factiliza los expone; si no, string vacío
         'fecha_nacimiento': (data.get('fecha_nacimiento') or '').strip(),
         'sexo':             (data.get('sexo') or '').strip(),
+        # Datos SUNAT adicionales (RUC) — solo el plan RUC los devuelve
+        'estado_sunat':             (data.get('estado') or '').strip(),
+        'condicion_sunat':          (data.get('condicion') or '').strip(),
+        'tipo_contribuyente':       (data.get('tipo') or data.get('tipo_contribuyente') or '').strip(),
+        'fecha_inicio_actividades': (data.get('fecha_inicio_actividades') or data.get('actividad_inicio') or '').strip(),
+        'actividades_economicas':   data.get('actividades_economicas') or [],
     })
