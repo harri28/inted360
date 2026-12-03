@@ -44,11 +44,11 @@ proyecto, actualizando el contexto de toda la aplicación.
 | Actor | Rol en obra | Alcance |
 |-------|-------------|---------|
 | **Superadmin** | Dueño/programador del sistema | Todo el consorcio, todos los proyectos |
-| **Administrador de Obra** | Residente de obra | Un proyecto (puede haber varios residentes, uno por proyecto) |
+| **Jefe de obra** | Residente de obra | Un proyecto (puede haber varios residentes, uno por proyecto) |
 | **Logística** | Área de logística del consorcio | Atraviesa todos los proyectos |
 | **Almacenero** | Operador del almacén | Un proyecto |
 
-> **Aclaraciones de dominio:** "Administrador de Obra" ≠ "administrador del sistema" (ese es el
+> **Aclaraciones de dominio:** "Jefe de obra" ≠ "administrador del sistema" (ese es el
 > Superadmin). "Personal" (obreros/cuadrillas) ≠ "Usuarios" (cuentas que ingresan al sistema).
 
 ### 2.2 Requisitos de permisos
@@ -70,12 +70,12 @@ Administración y Especiales.
 (Presupuesto, Requerimientos, Almacén, Maquinaria, Logística, Administración, etc.).
 
 **RF-08.** El sistema debe permitir crear y editar roles desde la UI (Administración → Usuarios &
-Roles). Los 3 roles operativos (Administrador de Obra, Logística, Almacenero) vienen **sembrados
+Roles). Los 3 roles operativos (Jefe de obra, Logística, Almacenero) vienen **sembrados
 por migración** con sus permisos predefinidos:
 
 | Rol | Permisos clave sembrados |
 |-----|--------------------------|
-| **Administrador de Obra** | dashboard, ver/editar presupuesto, crear/aprobar requerimientos, ver/gestionar maquinaria, editar catálogo, gestionar personal, ver actividad, configurar proyecto |
+| **Jefe de obra** | dashboard, ver/editar presupuesto, crear/aprobar requerimientos, ver/gestionar maquinaria, editar catálogo, gestionar personal, ver actividad, configurar proyecto |
 | **Logística** | ver logística, revisar reqs, gestionar cotizaciones (log), gestionar logística/guías, inventarios, almacén log, control de maquinaria |
 | **Almacenero** | ver almacén, crear requerimientos, gestionar entradas, gestionar salidas |
 
@@ -459,9 +459,11 @@ por todos los proyectos, con código único, descripción, categoría y unidad.
 razón social, RUC, dirección, teléfono, email, logo y color/imagen de marca. *(IGV, sitio web y
 moneda fueron removidos: los precios vienen con/sin IGV directo del proveedor.)*
 
-**RF-111.** El sistema debe gestionar la configuración de **SUNAT/Factiliza** (`ConfigSunat`),
-catálogos de **Unidades de Medida**, **precisión decimal**, **cargos de mano de obra** y
-**reglas de detección de insumos**.
+**RF-111.** El sistema debe gestionar catálogos de **Unidades de Medida**, **precisión decimal**,
+**cargos de mano de obra** y **reglas de detección de insumos**. *(La configuración SUNAT/Factiliza
+para emisión de comprobantes fue removida — este sistema no emite facturas ni boletas. Se conserva
+la consulta de RUC/DNI contra SUNAT/RENIEC vía `maquinaria:consulta_doc` para validar nombres y
+empresas en Cuadrillas, Maquinaria, Cotizaciones y Guías.)*
 
 **RF-112.** El sistema debe gestionar **usuarios y roles** (Administración), y el **perfil** de
 cada usuario (`PerfilUsuario`: vínculo User↔Rol, teléfono).
