@@ -1,7 +1,8 @@
 from decimal import Decimal
 from django.shortcuts import render, get_object_or_404, redirect
 from django.contrib import messages
-from django.http import JsonResponse
+from django.http import JsonResponse, HttpResponseRedirect
+from django.urls import reverse
 from django.db.models import Q, Sum
 from apps.proyectos.models import Proyecto
 from apps.presupuesto.models import InsumoPresupuesto, TIPOS_RECURSO
@@ -772,14 +773,15 @@ def salida_lista(request, proyecto_id):
         .order_by('-salida__fecha', '-salida__created_at', '-pk')
     )
 
-    # Preview del siguiente correlativo (SLD-NNNN) para el modal "Nueva Atención"
+    # Preview del siguiente correlativo (NA{nnnnn}-{YYYY}) para el modal "Nueva Atención"
+    import datetime
     from django.db.models import Max
     ult = proyecto.salidas.aggregate(m=Max('numero'))['m']
     try:
         siguiente_num = int(ult or '0') + 1
     except (ValueError, TypeError):
         siguiente_num = (proyecto.salidas.count() or 0) + 1
-    siguiente_sld = f'SLD-{str(siguiente_num).zfill(4)}'
+    siguiente_sld = f'NA{str(siguiente_num).zfill(5)}-{datetime.date.today().year}'
 
     return render(request, 'almacen/salida_lista.html', {
         'proyecto': proyecto,
@@ -792,10 +794,14 @@ def salida_lista(request, proyecto_id):
 @proyecto_visible
 def api_insumos_buscar(request, proyecto_id):
     """Autocomplete de insumos del proyecto para el modal de Atención.
-    Marca cada insumo con `seleccionable` (True si stock_almacen > 0)."""
+    Solo devuelve insumos con stock_almacen > 0 (los que están en bodega
+    disponibles para despacho)."""
     proyecto = get_object_or_404(Proyecto, pk=proyecto_id)
     q = (request.GET.get('q') or '').strip()
-    qs = InsumoPresupuesto.objects.filter(presupuesto__proyecto=proyecto)
+    qs = InsumoPresupuesto.objects.filter(
+        presupuesto__proyecto=proyecto,
+        stock_almacen__gt=0,
+    )
     if q:
         qs = qs.filter(Q(codigo__icontains=q) | Q(descripcion__icontains=q))
     qs = qs.order_by('codigo', 'descripcion')[:50]
@@ -1194,15 +1200,23 @@ def cot_desde_req(request, proyecto_id, req_pk):
                 'unidad': d.unidad,
             })
 
+    # Pestaña de origen (para mantener la navegación coherente al volver).
+    _from = (request.POST.get('from') or '').strip()
+    _from_qs = f'?from={_from}' if _from in ('aprobados', 'por_atender', 'historial', 'anulados') else ''
+
     if not items_candidatos:
         messages.error(request, 'Debés incluir al menos un ítem en la cotización.')
-        return redirect('logistica:req_revisar_log', proyecto_id=proyecto_id, pk=req.pk)
+        return HttpResponseRedirect(
+            reverse('logistica:req_revisar_log', kwargs={'proyecto_id': proyecto_id, 'pk': req.pk}) + _from_qs
+        )
 
     errores = _errores_contra_saldo(req, items_candidatos)
     if errores:
         for e in errores:
             messages.error(request, e)
-        return redirect('logistica:req_revisar_log', proyecto_id=proyecto_id, pk=req.pk)
+        return HttpResponseRedirect(
+            reverse('logistica:req_revisar_log', kwargs={'proyecto_id': proyecto_id, 'pk': req.pk}) + _from_qs
+        )
 
     base = str(req.numero)
     cots_previas = req.cotizaciones_origen.count()
@@ -1242,7 +1256,14 @@ def cot_desde_req(request, proyecto_id, req_pk):
     log(request, 'CREAR', 'Almacén',
         f'Cotización COT{cot.numero} generada desde REQ{req.numero} en {proyecto.codigo}')
     messages.success(request, f'Cotización COT{cot.numero} generada.')
-    return redirect('logistica:req_revisar_log', proyecto_id=proyecto.pk, pk=req.pk)
+    # Si venimos desde la pestaña Aprobados (flujo: listar → "Cotizar"),
+    # volvemos directo al listado para que el usuario vea el REQ moverse
+    # a estado COTIZADO sin quedar atrapado en el detalle.
+    if _from == 'aprobados':
+        return redirect('logistica:aprobados_log', proyecto_id=proyecto.pk)
+    return HttpResponseRedirect(
+        reverse('logistica:req_revisar_log', kwargs={'proyecto_id': proyecto.pk, 'pk': req.pk}) + _from_qs
+    )
 
 
 @requiere('puede_gestionar_cotizaciones', 'puede_gestionar_cotizaciones_log')
@@ -1395,7 +1416,7 @@ def cot_aprobar(request, pk):
             errores.append(f'{rotulo}: precio unitario inválido.')
             continue
         if cantidad <= 0:
-            errores.append(f'{rotulo}: la cantidad debe ser mayor a 0 (o usá "Quitar").')
+            errores.append(f'{rotulo}: la cantidad debe ser mayor a 0.')
             continue
         if cantidad > det.cantidad:
             errores.append(f'{rotulo}: la cantidad aprobada ({cantidad}) no puede superar la solicitada ({det.cantidad}).')
@@ -1622,24 +1643,67 @@ def api_insumo_stock(request, insumo_id):
     return JsonResponse({'stock': float(entrada - salida)})
 
 
+@requiere('puede_crear_requerimientos', 'puede_aprobar_requerimientos', 'puede_ver_almacen')
+def api_insumo_saldo(request, insumo_id):
+    """Saldo global de un insumo para mostrar en el tooltip del input
+    'Cantidad a solicitar' al crear/editar un requerimiento.
+
+    Retorna cuánto ya quedó comprometido en otros REQs activos del proyecto
+    (SOLICITADO/ENVIADO/EN_REVISION/APROBADO/COTIZADO/PARCIAL/ATENDIDO) y
+    cuánto queda libre contra `cantidad_total`.
+
+    Acepta ?excluir_req=<pk> para no contar el REQ actual al editar.
+    """
+    from apps.presupuesto.services import saldo_disponible_insumo
+    from apps.presupuesto.models import InsumoPresupuesto
+    try:
+        ins = InsumoPresupuesto.objects.get(pk=insumo_id)
+    except InsumoPresupuesto.DoesNotExist:
+        return JsonResponse({'ok': False, 'error': 'Insumo no encontrado.'}, status=404)
+    excluir_req = request.GET.get('excluir_req') or None
+    try:
+        excluir_req_pk = int(excluir_req) if excluir_req else None
+    except ValueError:
+        excluir_req_pk = None
+    disponible = saldo_disponible_insumo(ins, excluir_req_pk=excluir_req_pk)
+    total_efectivo = ins.cantidad_total_efectiva()
+    ya_pedido = total_efectivo - disponible
+    return JsonResponse({
+        'ok':             True,
+        'cantidad_total': str(total_efectivo),
+        'ya_pedido':      str(ya_pedido if ya_pedido > 0 else Decimal('0')),
+        'disponible':     str(disponible if disponible > 0 else Decimal('0')),
+        'unidad':         ins.unidad or '',
+    })
+
+
 @requiere('puede_ver_almacen', 'puede_gestionar_entradas', 'puede_gestionar_salidas', 'puede_gestionar_cotizaciones', 'puede_gestionar_cotizaciones_log', 'puede_gestionar_oc', 'puede_crear_requerimientos', 'puede_aprobar_requerimientos')
 def api_productos(request):
+    from apps.presupuesto.services import saldo_disponible_insumo
     q = request.GET.get('q', '')
     pid = request.session.get('proyecto_id')
     proyecto_activo = Proyecto.objects.filter(pk=pid).first() if pid else None
     if not proyecto_activo or not hasattr(proyecto_activo, 'presupuesto'):
         return JsonResponse([], safe=False)
+    excluir_req = request.GET.get('excluir_req') or None
+    try:
+        excluir_req_pk = int(excluir_req) if excluir_req else None
+    except ValueError:
+        excluir_req_pk = None
     qs = proyecto_activo.presupuesto.insumos.all()
     if q:
         qs = qs.filter(Q(codigo__icontains=q) | Q(descripcion__icontains=q))
-    data = [
-        {
+    data = []
+    for p in qs[:50]:
+        disp = saldo_disponible_insumo(p, excluir_req_pk=excluir_req_pk)
+        if disp < 0:
+            disp = Decimal('0')
+        data.append({
             'id': p.pk, 'codigo': p.codigo, 'descripcion': p.descripcion,
             'unidad': p.unidad,
             'cantidad': str(p.cantidad),
             'cantidad_restante': str(p.cantidad),
             'cantidad_total': str(p.cantidad_total),
-        }
-        for p in qs[:50]
-    ]
+            'disponible': str(disp),
+        })
     return JsonResponse(data, safe=False)
