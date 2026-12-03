@@ -1,12 +1,21 @@
 from decimal import Decimal
 from django.shortcuts import render, get_object_or_404, redirect
 from django.contrib import messages
+from django.http import JsonResponse
 from django.views.decorators.http import require_POST
 from apps.proyectos.models import Proyecto
 from apps.registro.utils import log, notificar
-from .models import GuiaRemision, DetalleGuia, Transportista, ESTADOS_GUIA, MOTIVOS_TRASLADO
+from .models import (
+    GuiaRemision, DetalleGuia, Transportista, Proveedor,
+    OrdenCompraLog, DetalleOrdenCompraLog, TIPOS_PAGO_OC,
+    ESTADOS_GUIA, MOTIVOS_TRASLADO,
+)
 from .forms import GuiaRemisionForm, DetalleGuiaFormSet, TransportistaForm
 from config.permisos import requiere, proyecto_visible
+ESTADOS_GUIA_ACTIVA = ['PENDIENTE', 'EN_TRANSITO', 'ENTREGADO']
+ESTADOS_GUIA_DESPACHADA = ['EN_TRANSITO', 'ENTREGADO']
+ESTADOS_REQ_REVISADOS = ('APROBADO', 'COTIZADO', 'PARCIAL', 'ATENDIDO')
+
 
 # ── REALTIME POLL ──────────────────────────────────────────────────
 # Para desactivar completamente: eliminar esta función + el path
@@ -24,6 +33,8 @@ def ping_reqs(request, proyecto_id):
         .first()
     ) or 0
     return JsonResponse({'ultimo_id': ultimo_id})
+
+
 # ── fin REALTIME POLL ──────────────────────────────────────────────
 
 
@@ -106,10 +117,6 @@ def _siguiente_numero_guia(proyecto):
         except ValueError:
             continue
     return f'{prefijo}{str(mayor + 1).zfill(3)}'
-
-
-ESTADOS_GUIA_ACTIVA = ['PENDIENTE', 'EN_TRANSITO', 'ENTREGADO']
-ESTADOS_GUIA_DESPACHADA = ['EN_TRANSITO', 'ENTREGADO']
 
 
 def _cotizaciones_disponibles(proyecto):
@@ -424,19 +431,26 @@ def transportista_editar(request, pk):
 @requiere('puede_revisar_reqs_log')
 @proyecto_visible
 def requerimientos_log(request, proyecto_id):
+    """Ingreso de Requerimientos: solo REQs aún no revisados (ENVIADO/
+    EN_REVISION). Una vez que Logística clickea 'Aprobar Requerimiento',
+    el REQ sale de esta lista y se ve en 'Aprobados' y/o 'Por Atender'
+    según si hay diferencia pendiente o no.
+    """
     from apps.requerimientos.models import Requerimiento, ESTADOS_REQ
     proyecto = _get_proyecto(proyecto_id)
+    ESTADOS_INGRESO = ('ENVIADO', 'EN_REVISION')
     estado_sel = request.GET.get('estado', '')
     qs = (Requerimiento.objects
-          .filter(proyecto=proyecto)
+          .filter(proyecto=proyecto, estado__in=ESTADOS_INGRESO)
           .prefetch_related('detalles__insumo', 'cotizaciones_origen')
           .order_by('-fecha', '-numero'))
-    if estado_sel:
+    if estado_sel in ESTADOS_INGRESO:
         qs = qs.filter(estado=estado_sel)
+    estados_filtro = [(e, l) for e, l in ESTADOS_REQ if e in ESTADOS_INGRESO]
     return render(request, 'logistica/requerimientos.html', {
         'proyecto':    proyecto,
         'requerimientos': qs,
-        'estados':     ESTADOS_REQ,
+        'estados':     estados_filtro,
         'estado_sel':  estado_sel,
         'enviados':    Requerimiento.objects.filter(proyecto=proyecto, estado='ENVIADO').count(),
     })
@@ -444,44 +458,218 @@ def requerimientos_log(request, proyecto_id):
 
 @requiere('puede_revisar_reqs_log')
 @proyecto_visible
-def consolidados_log(request, proyecto_id):
-    from apps.requerimientos.models import Requerimiento
-    proyecto = _get_proyecto(proyecto_id)
-    requerimientos = (Requerimiento.objects
-                      .filter(proyecto=proyecto, estado__in=['APROBADO', 'PARCIAL'])
-                      .order_by('-fecha', '-numero'))
-    return render(request, 'logistica/req_consolidados.html', {
-        'proyecto':       proyecto,
-        'requerimientos': requerimientos,
-    })
-
-
-@requiere('puede_revisar_reqs_log')
-@proyecto_visible
 def historial_log(request, proyecto_id):
+    """Kardex por requerimiento: una fila colapsable por REQ con sus
+    movimientos (ingreso, aprobación, cotizaciones, guías). Solo lectura."""
+    from decimal import Decimal
     from apps.requerimientos.models import Requerimiento
+
     proyecto = _get_proyecto(proyecto_id)
-    requerimientos = (Requerimiento.objects
-                      .filter(proyecto=proyecto,
-                              estado__in=['EN_REVISION', 'APROBADO', 'PARCIAL', 'ANULADO'])
-                      .order_by('-fecha', '-numero'))
+    reqs = (Requerimiento.objects
+            .filter(proyecto=proyecto,
+                    estado__in=['EN_REVISION', 'APROBADO', 'PARCIAL',
+                                'ANULADO', 'COTIZADO', 'ATENDIDO'])
+            .select_related('created_by')
+            .prefetch_related('detalles',
+                              'historial_revision__usuario',
+                              'cotizaciones_origen__detalles',
+                              'guias_remision')
+            .order_by('-fecha', '-numero'))
+
+    rows = []
+    for r in reqs:
+        total_req = Decimal('0')
+        total_apr = Decimal('0')
+        for d in r.detalles.all():
+            total_req += d.cantidad_requerida or Decimal('0')
+            if d.cantidad_aprobada is not None:
+                total_apr += d.cantidad_aprobada
+
+        eventos = []
+        items_n = r.detalles.count()
+
+        # 1) Creación / envío
+        if r.solicitante:
+            u_creacion = r.solicitante
+        elif r.created_by:
+            u_creacion = r.created_by.get_full_name() or r.created_by.username
+        else:
+            u_creacion = '—'
+        eventos.append({
+            'fecha': r.created_at,
+            'tipo': 'INGRESO',
+            'tipo_label': 'Ingreso',
+            'detalle': f'Requerimiento enviado con {items_n} ítem{"s" if items_n != 1 else ""}',
+            'cantidad': total_req,
+            'usuario': u_creacion,
+        })
+
+        # 2) Eventos del HistorialRevisionReq (AGREGAR, SUSTITUIR, ANULAR, RECUPERAR)
+        for h in r.historial_revision.all():
+            u = (h.usuario.get_full_name() or h.usuario.username) if h.usuario else '—'
+            det = h.descripcion
+            if h.justificacion:
+                det = f'{det} — {h.justificacion}'
+            eventos.append({
+                'fecha': h.fecha,
+                'tipo': h.accion,
+                'tipo_label': h.get_accion_display(),
+                'detalle': det,
+                'cantidad': h.cantidad if h.cantidad and h.cantidad > 0 else None,
+                'usuario': u,
+            })
+
+        # 3) Aprobación (sintético, sin timestamp exacto). Usa como proxy la
+        #    fecha de la primera cotización del REQ; si no hay, queda sin fecha.
+        if total_apr > 0 and r.estado != 'ANULADO':
+            primera_cot = r.cotizaciones_origen.order_by('created_at').first()
+            fecha_apr = primera_cot.created_at if primera_cot else None
+            parcial = total_apr < total_req
+            label = 'Aprobación parcial' if parcial else 'Aprobación total'
+            det_apr = f'Aprobado {total_apr:.2f} de {total_req:.2f} und'
+            if parcial:
+                det_apr += f' · pendiente {total_req - total_apr:.2f} und'
+            eventos.append({
+                'fecha': fecha_apr,
+                'tipo': 'APROBAR',
+                'tipo_label': label,
+                'detalle': det_apr,
+                'cantidad': total_apr,
+                'usuario': '—',
+            })
+
+        # 4) Cotizaciones
+        for cot in r.cotizaciones_origen.all():
+            cant_cot = sum((d.cantidad for d in cot.detalles.all()), Decimal('0'))
+            eventos.append({
+                'fecha': cot.created_at,
+                'tipo': 'COT_CREAR',
+                'tipo_label': 'Cotización creada',
+                'detalle': f'COT{cot.numero} — {cot.proveedor or "sin proveedor"}',
+                'cantidad': cant_cot,
+                'usuario': '—',
+            })
+            if cot.estado == 'APROBADA':
+                eventos.append({
+                    'fecha': None,
+                    'tipo': 'COT_APROBAR',
+                    'tipo_label': 'Cotización aprobada',
+                    'detalle': f'COT{cot.numero} aprobada',
+                    'cantidad': cant_cot,
+                    'usuario': '—',
+                })
+            elif cot.estado == 'RECHAZADA':
+                eventos.append({
+                    'fecha': None,
+                    'tipo': 'COT_RECHAZAR',
+                    'tipo_label': 'Cotización rechazada',
+                    'detalle': f'COT{cot.numero} rechazada',
+                    'cantidad': cant_cot,
+                    'usuario': '—',
+                })
+
+        # 5) Guías emitidas (FK directa + vía cotizaciones M2M, sin anuladas)
+        guias_pks = set()
+        for g in r.guias_remision.exclude(estado='ANULADO'):
+            guias_pks.add(g.pk)
+        for cot in r.cotizaciones_origen.all():
+            for g in cot.guias_remision.exclude(estado='ANULADO'):
+                guias_pks.add(g.pk)
+        if guias_pks:
+            for g in (GuiaRemision.objects
+                      .filter(pk__in=guias_pks)
+                      .prefetch_related('detalles')):
+                cant_g = sum((d.cantidad for d in g.detalles.all()), Decimal('0'))
+                eventos.append({
+                    'fecha': g.creado_en,
+                    'tipo': 'GUIA',
+                    'tipo_label': 'Guía emitida',
+                    'detalle': f'{g.numero} · {g.get_estado_display()}',
+                    'cantidad': cant_g,
+                    'usuario': '—',
+                })
+
+        # Orden cronológico ascendente; los sin fecha quedan al final.
+        eventos.sort(key=lambda e: (e['fecha'] is None, e['fecha'] or 0))
+
+        rows.append({
+            'req':           r,
+            'items':         items_n,
+            'total_req':     total_req,
+            'total_apr':     total_apr,
+            'pendiente':     max(Decimal('0'), total_req - total_apr),
+            'eventos':       eventos,
+            'eventos_count': len(eventos),
+        })
+
     return render(request, 'logistica/req_historial.html', {
         'proyecto':       proyecto,
-        'requerimientos': requerimientos,
+        'requerimientos': rows,
     })
+
+
+def _reqs_con_items(proyecto, filtro):
+    """Devuelve lista de dicts {req, detalles_filtrados} para templates
+    de Por Atender / Aprobados.
+
+    filtro:
+      - 'pendientes': detalles con cantidad_aprobada < cantidad_requerida
+        (o cantidad_aprobada IS NULL) y el REQ está en estado revisado.
+      - 'aprobados':  detalles con cantidad_aprobada > 0 (no null) y el
+        REQ está en estado revisado.
+    """
+    from apps.requerimientos.models import Requerimiento
+    from django.db.models import F, Q
+
+    qs = (Requerimiento.objects
+          .filter(proyecto=proyecto, estado__in=ESTADOS_REQ_REVISADOS)
+          .prefetch_related('detalles__insumo')
+          .order_by('-fecha', '-numero'))
+
+    from decimal import Decimal
+    resultado = []
+    for r in qs:
+        detalles_filtrados = []
+        for d in r.detalles.all():
+            cant_req = d.cantidad_requerida or Decimal('0')
+            cant_apr = d.cantidad_aprobada  # puede ser None
+            aprobada_real = cant_apr if cant_apr is not None else Decimal('0')
+            if filtro == 'aprobados':
+                if aprobada_real > 0:
+                    d.cantidad_pendiente = cant_req - aprobada_real
+                    detalles_filtrados.append(d)
+            elif filtro == 'pendientes':
+                if aprobada_real < cant_req:
+                    d.cantidad_pendiente = cant_req - aprobada_real
+                    detalles_filtrados.append(d)
+        if detalles_filtrados:
+            resultado.append({'req': r, 'detalles': detalles_filtrados})
+    return resultado
 
 
 @requiere('puede_revisar_reqs_log')
 @proyecto_visible
 def por_atender_log(request, proyecto_id):
-    from apps.requerimientos.models import Requerimiento
+    """Lista ítems con diferencia pendiente de aprobación (cantidad_requerida
+    > cantidad_aprobada) en REQs ya revisados por Logística."""
     proyecto = _get_proyecto(proyecto_id)
-    requerimientos = (Requerimiento.objects
-                      .filter(proyecto=proyecto, estado='PARCIAL')
-                      .order_by('-fecha', '-numero'))
+    items = _reqs_con_items(proyecto, 'pendientes')
     return render(request, 'logistica/req_por_atender.html', {
-        'proyecto':       proyecto,
-        'requerimientos': requerimientos,
+        'proyecto': proyecto,
+        'items':    items,
+    })
+
+
+@requiere('puede_revisar_reqs_log')
+@proyecto_visible
+def aprobados_log(request, proyecto_id):
+    """Lista ítems aprobados por Logística (cantidad_aprobada > 0) en REQs
+    ya revisados. Desde acá se generan cotizaciones."""
+    proyecto = _get_proyecto(proyecto_id)
+    items = _reqs_con_items(proyecto, 'aprobados')
+    return render(request, 'logistica/req_aprobados.html', {
+        'proyecto': proyecto,
+        'items':    items,
     })
 
 
@@ -550,20 +738,69 @@ def req_revisar_log(request, proyecto_id, pk):
     proyecto = _get_proyecto(proyecto_id)
     req = get_object_or_404(Requerimiento, pk=pk, proyecto=proyecto)
 
-    ESTADOS_VISIBLES  = ('ENVIADO', 'EN_REVISION', 'APROBADO', 'PARCIAL', 'ANULADO', 'ATENDIDO')
-    ESTADOS_EDITABLES = ('ENVIADO', 'EN_REVISION')
+    ESTADOS_VISIBLES  = ('ENVIADO', 'EN_REVISION', 'APROBADO', 'COTIZADO', 'PARCIAL', 'ANULADO', 'ATENDIDO')
+    # APROBADO entra también a editables: desde 'Por Atender' Logística puede
+    # completar la aprobación de los ítems que quedaron con diferencia pendiente.
+    ESTADOS_EDITABLES = ('ENVIADO', 'EN_REVISION', 'APROBADO')
     if req.estado not in ESTADOS_VISIBLES:
         messages.error(request, 'Este requerimiento no puede visualizarse en su estado actual.')
         return redirect('logistica:requerimientos_log', proyecto_id=proyecto_id)
 
     editable = req.estado in ESTADOS_EDITABLES
 
-    if req.estado == 'ENVIADO':
+    # Pestaña de origen para el botón "Volver": leer ?from=... y mapearlo a
+    # URL + label. Default: 'Ingreso de Requerimientos'.
+    from_slug = (request.GET.get('from') or '').strip()
+    _VOLVER = {
+        'por_atender': ('logistica:por_atender_log', 'Por atender'),
+        'aprobados':   ('logistica:aprobados_log',   'Requerimientos Aprobados'),
+        'historial':   ('logistica:historial_log',   'Historial'),
+        'anulados':    ('logistica:anulados_log',    'Anulados'),
+    }
+    _vol = _VOLVER.get(from_slug, ('logistica:requerimientos_log', 'Ingreso de Requerimientos'))
+    volver_urlname, volver_label = _vol
+
+    # Historial siempre es solo lectura, sin importar el estado del REQ.
+    if from_slug == 'historial':
+        editable = False
+    # Desde 'Aprobados' el REQ también es solo lectura: ya pasó por la fase
+    # de aprobación; acá la siguiente acción es generar cotización.
+    elif from_slug == 'aprobados':
+        editable = False
+    # Desde 'Por Atender': forzamos editable para que Logística pueda cerrar
+    # los pendientes aunque el REQ ya esté en PARCIAL (o incluso ATENDIDO
+    # por despachos previos). El REQ solo aparece acá si tiene items con
+    # cantidad_aprobada < cantidad_requerida.
+    elif from_slug == 'por_atender' and req.estado in ('PARCIAL', 'ATENDIDO'):
+        editable = True
+
+    if req.estado == 'ENVIADO' and from_slug != 'historial':
         req.estado = 'EN_REVISION'
         req.save(update_fields=['estado'])
 
     detalles = list(req.detalles.select_related('insumo').all())
     _backfill_codigos(detalles, proyecto)
+
+    # En modo Por Atender, cada detalle expone:
+    #   - aprobado_previo: lo ya aprobado antes de abrir esta pantalla
+    #   - pendiente: cantidad_requerida - aprobado_previo (nunca negativa)
+    # El template usa esos valores para que el input muestre la DIFERENCIA
+    # y el max sea esa misma diferencia. Al guardar, la cantidad enviada
+    # se interpreta como incremental y se suma al aprobado_previo.
+    modo_por_atender = (from_slug == 'por_atender')
+    if modo_por_atender:
+        _detalles_pendientes = []
+        for d in detalles:
+            previo = d.cantidad_aprobada or Decimal('0')
+            pend = (d.cantidad_requerida or Decimal('0')) - previo
+            if pend < 0:
+                pend = Decimal('0')
+            d.aprobado_previo = previo
+            d.pendiente = pend
+            if pend > 0:
+                _detalles_pendientes.append(d)
+        # En Por atender solo mostramos los items con diferencia pendiente.
+        detalles = _detalles_pendientes
 
     if request.method == 'POST':
         if not editable:
@@ -573,28 +810,32 @@ def req_revisar_log(request, proyecto_id, pk):
         errores = []
 
         # ── Procesar ítems existentes ────────────────────────────────
+        # (La opción de "eliminar ítem" con justificación se retiró de la UI;
+        # ahora para quitar un ítem se usa el flujo de sustitución.)
         aprobaciones = {}
-        eliminados   = {}   # det.pk → justificacion
 
         for det in detalles:
-            if request.POST.get(f'eliminar_{det.pk}'):
-                aprobaciones[det.pk] = Decimal('0')
-                eliminados[det.pk]   = request.POST.get(f'justif_eliminar_{det.pk}', '').strip()
+            raw = request.POST.get(f'aprobada_{det.pk}', '').strip()
+            try:
+                entrada = Decimal(raw) if raw else Decimal('0')
+            except InvalidOperation:
+                entrada = Decimal('0')
+            # En Por atender el input es INCREMENTAL (la diferencia). El
+            # total aprobado = ya aprobado + lo escrito ahora.
+            if modo_por_atender:
+                previo_det = det.cantidad_aprobada or Decimal('0')
+                aprobada = previo_det + entrada
             else:
-                raw = request.POST.get(f'aprobada_{det.pk}', '').strip()
-                try:
-                    aprobada = Decimal(raw) if raw else Decimal('0')
-                except InvalidOperation:
-                    aprobada = Decimal('0')
-                if aprobada < 0:
-                    errores.append(f'Ítem "{det.descripcion or det.pk}": cantidad negativa.')
-                elif aprobada > det.cantidad_requerida:
-                    errores.append(
-                        f'Ítem "{det.descripcion or det.pk}": '
-                        f'cantidad ({aprobada}) supera la requerida ({det.cantidad_requerida}).'
-                    )
-                else:
-                    aprobaciones[det.pk] = aprobada
+                aprobada = entrada
+            if aprobada < 0:
+                errores.append(f'Ítem "{det.descripcion or det.pk}": cantidad negativa.')
+            elif aprobada > det.cantidad_requerida:
+                errores.append(
+                    f'Ítem "{det.descripcion or det.pk}": '
+                    f'cantidad ({aprobada}) supera la requerida ({det.cantidad_requerida}).'
+                )
+            else:
+                aprobaciones[det.pk] = aprobada
 
         # ── Validar nuevos ítems ─────────────────────────────────────
         nuevo_count = int(request.POST.get('nuevo_count', '0') or 0)
@@ -605,6 +846,7 @@ def req_revisar_log(request, proyecto_id, pk):
             desc     = request.POST.get(f'nuevo_{n}_desc', '').strip()
             unidad   = request.POST.get(f'nuevo_{n}_unidad', '').strip()
             justif   = request.POST.get(f'nuevo_{n}_justif', '').strip()
+            sust_pk  = request.POST.get(f'nuevo_{n}_sustituye_a', '').strip()
             if not ins_pk or not cant_str:
                 continue
             try:
@@ -616,9 +858,45 @@ def req_revisar_log(request, proyecto_id, pk):
                     nuevos.append({'insumo': insumo, 'cantidad': cant,
                                    'desc': desc or insumo.descripcion,
                                    'unidad': unidad or insumo.unidad or '',
-                                   'justif': justif})
+                                   'justif': justif,
+                                   'sustituye_a_pk': int(sust_pk) if sust_pk.isdigit() else None})
             except (ValueError, _Ins.DoesNotExist, InvalidOperation):
                 errores.append(f'Ítem nuevo "{desc}": insumo o cantidad inválidos.')
+
+        # ── Validar saldo GLOBAL por insumo ──────────────────────────
+        # Consolidación: lo que este REQ comprometerá por insumo =
+        #   Σ aprobaciones de ítems existentes (los marcados "eliminar"
+        #     ya quedaron en 0) + Σ cantidades de los nuevos.
+        # Un nuevo que "sustituye_a_pk" un detalle existente libera la
+        # aprobación de ese detalle (se marca como eliminado implícito).
+        from apps.presupuesto.services import saldo_disponible_insumo, consolidar_por_insumo
+
+        sust_pks = {n['sustituye_a_pk'] for n in nuevos if n.get('sustituye_a_pk')}
+        pares = []
+        for det in detalles:
+            if det.pk in sust_pks:
+                # Será eliminado por sustitución: no cuenta.
+                continue
+            if det.insumo_id and aprobaciones.get(det.pk):
+                pares.append((det.insumo_id, aprobaciones[det.pk]))
+        for n in nuevos:
+            pares.append((n['insumo'].pk, n['cantidad']))
+        pedido_por_insumo = consolidar_por_insumo(pares)
+
+        for insumo_id, cant in pedido_por_insumo.items():
+            try:
+                ins_obj = _Ins.objects.get(pk=insumo_id)
+            except _Ins.DoesNotExist:
+                continue
+            disp = saldo_disponible_insumo(ins_obj, excluir_req_pk=req.pk)
+            if cant > disp:
+                errores.append(
+                    f'"{ins_obj.descripcion}": la cantidad total a aprobar '
+                    f'({cant}) supera el saldo disponible del presupuesto '
+                    f'({disp} {ins_obj.unidad or "und"}). '
+                    f'Si existen otros REQ aprobados que consumen este insumo, '
+                    f'revisá el stock en el presupuesto antes de aprobar.'
+                )
 
         if errores:
             for e in errores:
@@ -628,27 +906,24 @@ def req_revisar_log(request, proyecto_id, pk):
                 'proyecto': proyecto, 'req': req,
                 'detalles': detalles, 'historial': historial,
                 'editable': editable,
+                'volver_urlname': volver_urlname,
+                'volver_label':   volver_label,
+                'from_slug':      from_slug,
+                'modo_por_atender': modo_por_atender,
             })
 
-        # ── Guardar aprobaciones y registrar eliminaciones ───────────
+        # ── Guardar aprobaciones ─────────────────────────────────────
         es_parcial = False
+        detalle_por_pk = {d.pk: d for d in detalles}
         for det in detalles:
-            aprobada = aprobaciones[det.pk]
+            # Si este detalle fue marcado para ser sustituido por un nuevo
+            # ítem, forzamos su aprobación a 0 (equivale a neutralizarlo).
+            es_sustituido = det.pk in sust_pks
+            aprobada = Decimal('0') if es_sustituido else aprobaciones[det.pk]
             det.cantidad_aprobada = aprobada
             det.save(update_fields=['cantidad_aprobada'])
             if aprobada < det.cantidad_requerida:
                 es_parcial = True
-            if det.pk in eliminados:
-                HistorialRevisionReq.objects.create(
-                    requerimiento=req,
-                    accion='ELIMINAR',
-                    insumo=det.insumo,
-                    descripcion=det.descripcion or (det.insumo.descripcion if det.insumo else '—'),
-                    unidad=det.unidad or '',
-                    cantidad=det.cantidad_requerida,
-                    justificacion=eliminados[det.pk],
-                    usuario=request.user,
-                )
 
         # ── Crear nuevos ítems ───────────────────────────────────────
         from apps.requerimientos.models import DetalleRequerimiento as _Det
@@ -663,16 +938,38 @@ def req_revisar_log(request, proyecto_id, pk):
                 cantidad_requerida=n['cantidad'],
                 cantidad_aprobada=n['cantidad'],
             )
-            HistorialRevisionReq.objects.create(
-                requerimiento=req,
-                accion='AGREGAR',
-                insumo=n['insumo'],
-                descripcion=n['desc'],
-                unidad=n['unidad'],
-                cantidad=n['cantidad'],
-                justificacion=n['justif'],
-                usuario=request.user,
-            )
+            # Si el nuevo ítem sustituye a uno existente, el historial lo
+            # registra como SUSTITUIR y nombra al insumo original para
+            # dejar rastro completo. Si no, es un AGREGAR común.
+            sust_pk = n.get('sustituye_a_pk')
+            sust_det = detalle_por_pk.get(sust_pk) if sust_pk else None
+            if sust_det:
+                orig_desc = (sust_det.descripcion
+                             or (sust_det.insumo.descripcion if sust_det.insumo else '—'))
+                justif_final = (
+                    f'Sustituye a "{orig_desc}". ' + (n['justif'] or '')
+                ).strip()
+                HistorialRevisionReq.objects.create(
+                    requerimiento=req,
+                    accion='SUSTITUIR',
+                    insumo=n['insumo'],
+                    descripcion=n['desc'],
+                    unidad=n['unidad'],
+                    cantidad=n['cantidad'],
+                    justificacion=justif_final,
+                    usuario=request.user,
+                )
+            else:
+                HistorialRevisionReq.objects.create(
+                    requerimiento=req,
+                    accion='AGREGAR',
+                    insumo=n['insumo'],
+                    descripcion=n['desc'],
+                    unidad=n['unidad'],
+                    cantidad=n['cantidad'],
+                    justificacion=n['justif'],
+                    usuario=request.user,
+                )
 
         # ── Estado del requerimiento ─────────────────────────────────
         if nuevos and not es_parcial:
@@ -695,28 +992,13 @@ def req_revisar_log(request, proyecto_id, pk):
 
     historial = req.historial_revision.select_related('insumo', 'usuario').all()
 
-    # Suma de cantidad cotizada-y-aprobada por ítem (para la columna "Aprobado" de
-    # la tabla), independientemente del estado del REQ. Si no hay cotizaciones
-    # APROBADAS, queda en 0 para todos los ítems.
-    from apps.almacen.views import _clave_item_cot
-    from apps.almacen.models import DetalleCotizacion as _DetCot
-    sumas_cot_aprobada = {}
-    for d in _DetCot.objects.filter(
-            cotizacion__requerimiento_origen=req,
-            cotizacion__estado='APROBADA'):
-        k = _clave_item_cot(d.insumo_id, d.descripcion)
-        sumas_cot_aprobada[k] = sumas_cot_aprobada.get(k, Decimal('0')) + d.cantidad
-    for det in detalles:
-        k = _clave_item_cot(det.insumo_id, det.descripcion)
-        det.cot_aprobada = sumas_cot_aprobada.get(k, Decimal('0'))
-
     # Ítems candidatos para una nueva cotización desde este REQ: cantidad sugerida =
     # min(cantidad_aprobada, saldo cotizable restante). Se filtran los que ya están
     # completamente cotizados (saldo = 0). Solo tiene sentido cuando el REQ ya fue aprobado.
     items_para_cotizar = []
     siguiente_numero_cot = ''
     if req.estado in ('APROBADO', 'COTIZADO', 'PARCIAL'):
-        from apps.almacen.views import _saldo_cotizable
+        from apps.almacen.views import _saldo_cotizable, _clave_item_cot
         from apps.almacen.models import Cotizacion as _Cot
         saldos = _saldo_cotizable(req)
         for det in detalles:
@@ -753,6 +1035,10 @@ def req_revisar_log(request, proyecto_id, pk):
         'editable': editable,
         'items_para_cotizar': items_para_cotizar,
         'siguiente_numero_cot': siguiente_numero_cot,
+        'volver_urlname': volver_urlname,
+        'volver_label':   volver_label,
+        'from_slug':      from_slug,
+        'modo_por_atender': modo_por_atender,
     })
 
 
@@ -865,6 +1151,184 @@ def req_recuperar_log(request, proyecto_id, pk):
     return redirect('logistica:req_revisar_log', proyecto_id=proyecto_id, pk=pk)
 
 
+@requiere('puede_revisar_reqs_log')
+def req_item_aprobar(request, req_pk, det_pk):
+    """Guarda cantidad_aprobada de UN solo ítem via AJAX. No cambia el estado
+    del REQ — eso sigue pasando al clicar 'Aprobar Requerimiento' en el form
+    grande. Validación: cantidad ≥ 0, ≤ cantidad_requerida, respeta el saldo
+    global del insumo en el presupuesto. Responde JSON."""
+    from decimal import Decimal, InvalidOperation
+    from django.http import JsonResponse
+    from django.db.models import Sum
+    from apps.requerimientos.models import Requerimiento, DetalleRequerimiento
+    from apps.presupuesto.services import saldo_disponible_insumo
+
+    if request.method != 'POST':
+        return JsonResponse({'ok': False, 'error': 'Método no permitido.'}, status=405)
+
+    req = get_object_or_404(Requerimiento, pk=req_pk)
+    # APROBADO y PARCIAL también entran acá para que Logística pueda cerrar
+    # desde 'Por Atender' los ítems que quedaron con diferencia pendiente.
+    if req.estado not in ('ENVIADO', 'EN_REVISION', 'APROBADO', 'PARCIAL'):
+        return JsonResponse({
+            'ok': False,
+            'error': 'El requerimiento ya no está en revisión.',
+        }, status=400)
+
+    det = get_object_or_404(DetalleRequerimiento, pk=det_pk, requerimiento=req)
+
+    raw = (request.POST.get('cantidad') or '').strip()
+    try:
+        entrada = Decimal(raw)
+    except (InvalidOperation, ValueError):
+        return JsonResponse({'ok': False, 'error': 'Cantidad inválida.'}, status=400)
+
+    # Si viene con incremental=1 (desde Por atender), el valor entrante se
+    # suma al ya aprobado del ítem en vez de reemplazarlo.
+    incremental = request.POST.get('incremental') == '1'
+    previo_det = det.cantidad_aprobada or Decimal('0')
+    cantidad = (previo_det + entrada) if incremental else entrada
+
+    if cantidad < 0:
+        return JsonResponse({'ok': False, 'error': 'La cantidad no puede ser negativa.'}, status=400)
+    if cantidad > det.cantidad_requerida:
+        return JsonResponse({
+            'ok': False,
+            'error': f'No puede superar la cantidad requerida ({det.cantidad_requerida}).',
+        }, status=400)
+
+    # Saldo global del insumo (excluye este REQ para no contarse a sí mismo).
+    if det.insumo_id:
+        disp = saldo_disponible_insumo(det.insumo, excluir_req_pk=req.pk)
+        # Sumar lo que ya aprobamos en otros detalles del MISMO REQ para
+        # este insumo — porque el excluir_req_pk los excluye a todos.
+        otros_aprobados_mismo_req = DetalleRequerimiento.objects.filter(
+            requerimiento=req, insumo_id=det.insumo_id,
+        ).exclude(pk=det.pk).aggregate(
+            s=Sum('cantidad_aprobada'),
+        )['s'] or Decimal('0')
+        if cantidad + otros_aprobados_mismo_req > disp:
+            return JsonResponse({
+                'ok': False,
+                'error': (f'"{det.insumo.descripcion}": pediste {cantidad} pero '
+                          f'solo quedan {disp - otros_aprobados_mismo_req} '
+                          f'{det.insumo.unidad or "und"} disponibles en el presupuesto.'),
+            }, status=400)
+
+    det.cantidad_aprobada = cantidad
+    det.save(update_fields=['cantidad_aprobada'])
+
+    if req.estado == 'ENVIADO':
+        req.estado = 'EN_REVISION'
+        req.save(update_fields=['estado'])
+
+    log(request, 'EDITAR', 'Logística',
+        f'REQ{req.numero} ítem "{det.descripcion or det.insumo}" aprobado por '
+        f'{cantidad} por {request.user.get_full_name() or request.user.username}')
+
+    return JsonResponse({
+        'ok': True,
+        'cantidad_aprobada': str(cantidad),
+    })
+
+
+@requiere('puede_revisar_reqs_log')
+def req_item_sustituir(request, req_pk, det_pk):
+    """Sustituye el insumo de UN detalle por otro (AJAX). Crea un nuevo
+    DetalleRequerimiento con el insumo nuevo + neutraliza el original
+    (cantidad_aprobada=0) + registra en historial como SUSTITUIR con
+    insumo_original para trazabilidad."""
+    from decimal import Decimal, InvalidOperation
+    from django.http import JsonResponse
+    from apps.requerimientos.models import Requerimiento, DetalleRequerimiento, HistorialRevisionReq
+    from apps.presupuesto.models import InsumoPresupuesto
+    from apps.presupuesto.services import saldo_disponible_insumo
+
+    if request.method != 'POST':
+        return JsonResponse({'ok': False, 'error': 'Método no permitido.'}, status=405)
+
+    req = get_object_or_404(Requerimiento, pk=req_pk)
+    if req.estado not in ('ENVIADO', 'EN_REVISION'):
+        return JsonResponse({
+            'ok': False,
+            'error': 'El requerimiento ya no está en revisión.',
+        }, status=400)
+
+    det_original = get_object_or_404(DetalleRequerimiento, pk=det_pk, requerimiento=req)
+
+    nuevo_insumo_id = (request.POST.get('nuevo_insumo_id') or '').strip()
+    cant_raw = (request.POST.get('cantidad') or '').strip()
+    justif = (request.POST.get('justificacion') or '').strip()
+
+    if not nuevo_insumo_id:
+        return JsonResponse({'ok': False, 'error': 'Elige un insumo de reemplazo.'}, status=400)
+    try:
+        nuevo_insumo = InsumoPresupuesto.objects.get(pk=int(nuevo_insumo_id))
+    except (ValueError, InsumoPresupuesto.DoesNotExist):
+        return JsonResponse({'ok': False, 'error': 'Insumo de reemplazo inválido.'}, status=400)
+
+    try:
+        cantidad = Decimal(cant_raw)
+    except (InvalidOperation, ValueError):
+        return JsonResponse({'ok': False, 'error': 'Cantidad inválida.'}, status=400)
+    if cantidad <= 0:
+        return JsonResponse({'ok': False, 'error': 'La cantidad debe ser mayor a 0.'}, status=400)
+
+    disp = saldo_disponible_insumo(nuevo_insumo, excluir_req_pk=req.pk)
+    if cantidad > disp:
+        return JsonResponse({
+            'ok': False,
+            'error': (f'"{nuevo_insumo.descripcion}": pediste {cantidad} pero '
+                      f'solo quedan {disp} {nuevo_insumo.unidad or "und"} '
+                      f'disponibles en el presupuesto.'),
+        }, status=400)
+
+    original_desc = (det_original.descripcion
+                     or (det_original.insumo.descripcion if det_original.insumo else '—'))
+    original_insumo = det_original.insumo
+
+    det_original.cantidad_aprobada = Decimal('0')
+    det_original.save(update_fields=['cantidad_aprobada'])
+
+    nuevo_det = DetalleRequerimiento.objects.create(
+        requerimiento=req,
+        insumo=nuevo_insumo,
+        codigo=nuevo_insumo.codigo or '',
+        descripcion=nuevo_insumo.descripcion,
+        unidad=nuevo_insumo.unidad or '',
+        cantidad=cantidad,
+        cantidad_requerida=cantidad,
+        cantidad_aprobada=cantidad,
+    )
+
+    HistorialRevisionReq.objects.create(
+        requerimiento=req,
+        accion='SUSTITUIR',
+        insumo=nuevo_insumo,
+        insumo_original=original_insumo,
+        descripcion=f'{original_desc} → {nuevo_insumo.descripcion}',
+        unidad=nuevo_insumo.unidad or '',
+        cantidad=cantidad,
+        justificacion=justif,
+        usuario=request.user,
+    )
+
+    if req.estado == 'ENVIADO':
+        req.estado = 'EN_REVISION'
+        req.save(update_fields=['estado'])
+
+    log(request, 'EDITAR', 'Logística',
+        f'REQ{req.numero} insumo "{original_desc}" sustituido por '
+        f'"{nuevo_insumo.descripcion}" ({cantidad} {nuevo_insumo.unidad or "und"}) '
+        f'por {request.user.get_full_name() or request.user.username}')
+
+    return JsonResponse({
+        'ok': True,
+        'nuevo_det_pk': nuevo_det.pk,
+        'original_det_pk': det_original.pk,
+    })
+
+
 @requiere('puede_gestionar_logistica')
 def guia_imprimir(request, pk):
     from apps.configuracion.models import ConfigEmpresa
@@ -917,6 +1381,183 @@ def almacen_log(request, proyecto_id):
         'total':      paginator.count,
         'tiene_presupuesto': hasattr(proyecto, 'presupuesto') and proyecto.presupuesto is not None,
     })
+
+
+@requiere('puede_revisar_reqs_log', 'puede_ver_logistica')
+@proyecto_visible
+def req_insumos_log(request, proyecto_id):
+    """Lista de insumos del presupuesto con la cantidad total APROBADA por
+    Logística (sumando cantidad_aprobada de todos los REQ en APROBADO,
+    COTIZADO, PARCIAL o ATENDIDO).
+
+    Contador = 0.00 mientras no haya REQs aprobados para ese insumo.
+    Cuando Logística aprueba un REQ, el contador refleja la suma.
+    """
+    from decimal import Decimal
+    from django.db.models import DecimalField, Sum, Value, Q
+    from django.db.models.functions import Coalesce
+    from django.core.paginator import Paginator
+    from django.db.models.functions import Cast, LPad
+    from django.db.models import CharField
+    from apps.requerimientos.models import DetalleRequerimiento
+    from apps.presupuesto.models import TIPOS_RECURSO
+
+    proyecto = _get_proyecto(proyecto_id)
+    if not hasattr(proyecto, 'presupuesto') or proyecto.presupuesto is None:
+        return render(request, 'logistica/req_insumos_log.html', {
+            'proyecto':  proyecto,
+            'items':     [],
+            'tipos':     TIPOS_RECURSO,
+            'tipo_sel':  '',
+            'q':         '',
+            'page':      None,
+            'total':     0,
+            'sin_presupuesto': True,
+        })
+
+    tipo_sel = request.GET.get('tipo', '').strip()
+    q        = request.GET.get('q', '').strip()
+
+    ESTADOS_APROBADOS = ('APROBADO', 'COTIZADO', 'PARCIAL', 'ATENDIDO')
+    dec = DecimalField(max_digits=18, decimal_places=4)
+
+    qs = proyecto.presupuesto.insumos.all()
+    if tipo_sel:
+        qs = qs.filter(tipo=tipo_sel)
+    if q:
+        qs = qs.filter(Q(codigo__icontains=q) | Q(descripcion__icontains=q))
+
+    # Pre-sumar cantidad_aprobada por insumo con una subquery agrupada.
+    aprobados_por_insumo = dict(
+        DetalleRequerimiento.objects
+        .filter(
+            requerimiento__estado__in=ESTADOS_APROBADOS,
+            requerimiento__proyecto=proyecto,
+            insumo__isnull=False,
+        )
+        .values('insumo_id')
+        .annotate(total=Coalesce(Sum('cantidad_aprobada', output_field=dec),
+                                  Value(Decimal('0'), output_field=dec),
+                                  output_field=dec))
+        .values_list('insumo_id', 'total')
+    )
+
+    qs = qs.annotate(
+        codigo_sort=LPad(Cast('codigo', output_field=CharField()), 10, Value('0')),
+    ).order_by('tipo', 'codigo_sort')
+
+    paginator = Paginator(qs, 30)
+    page = paginator.get_page(request.GET.get('page') or 1)
+
+    items = []
+    for ins in page.object_list:
+        aprobado = aprobados_por_insumo.get(ins.pk, Decimal('0'))
+        items.append({
+            'pk':          ins.pk,
+            'codigo':      ins.codigo,
+            'descripcion': ins.descripcion,
+            'tipo':        ins.tipo,
+            'tipo_display': ins.get_tipo_display(),
+            'unidad':      ins.unidad or 'und',
+            'aprobado':    aprobado,
+        })
+
+    return render(request, 'logistica/req_insumos_log.html', {
+        'proyecto':  proyecto,
+        'items':     items,
+        'tipos':     TIPOS_RECURSO,
+        'tipo_sel':  tipo_sel,
+        'q':         q,
+        'page':      page,
+        'total':     paginator.count,
+        'sin_presupuesto': False,
+    })
+
+
+def _parse_json(request):
+    import json
+    try:
+        return json.loads(request.body or b'{}')
+    except (ValueError, json.JSONDecodeError):
+        return None
+
+
+@requiere('puede_ver_logistica')
+@proyecto_visible
+def proveedor_buscar_ajax(request, proyecto_id):
+    """GET AJAX: devuelve proveedores activos del catálogo que matchean el
+    texto en razón social o RUC. Usado por el autocompletar del modal de
+    cotización."""
+    q = (request.GET.get('q') or '').strip()
+    qs = Proveedor.objects.filter(activo=True)
+    if q:
+        from django.db.models import Q
+        qs = qs.filter(Q(razon_social__icontains=q) | Q(ruc__icontains=q))
+    qs = qs.order_by('razon_social')[:20]
+    return JsonResponse({
+        'items': [{
+            'id':           p.pk,
+            'razon_social': p.razon_social,
+            'ruc':          p.ruc,
+            'direccion':    p.direccion,
+            'telefono':     p.telefono,
+        } for p in qs],
+    })
+
+
+@requiere('puede_ver_logistica')
+@proyecto_visible
+@require_POST
+def proveedor_guardar_ajax(request, proyecto_id, pk=None):
+    """POST AJAX: crea o edita un proveedor.
+
+    - pk=None → crea nuevo.
+    - pk=<id> → edita existente.
+    """
+    data = _parse_json(request)
+    if data is None:
+        return JsonResponse({'ok': False, 'error': 'Payload inválido.'}, status=400)
+
+    ruc                      = (data.get('ruc') or '').strip()
+    razon_social             = (data.get('razon_social') or '').strip()
+    nombre_comercial         = (data.get('nombre_comercial') or '').strip()
+    telefono                 = (data.get('telefono') or '').strip()
+    email                    = (data.get('email') or '').strip()
+    persona_contacto         = (data.get('persona_contacto') or '').strip()
+    direccion                = (data.get('direccion') or '').strip()
+    referencia               = (data.get('referencia') or '').strip()
+    estado_sunat             = (data.get('estado_sunat') or '').strip()
+    condicion_sunat          = (data.get('condicion_sunat') or '').strip()
+    tipo_contribuyente       = (data.get('tipo_contribuyente') or '').strip()
+    fecha_inicio_actividades = (data.get('fecha_inicio_actividades') or '').strip()
+
+    if not razon_social:
+        return JsonResponse({'ok': False, 'error': 'La razón social es obligatoria.'}, status=400)
+    if ruc and not (len(ruc) in (8, 11) and ruc.isdigit()):
+        return JsonResponse({'ok': False, 'error': 'RUC debe ser 11 dígitos, DNI 8.'}, status=400)
+
+    if pk:
+        try:
+            prov = Proveedor.objects.get(pk=pk)
+        except Proveedor.DoesNotExist:
+            return JsonResponse({'ok': False, 'error': 'Proveedor no encontrado.'}, status=404)
+    else:
+        prov = Proveedor()
+
+    prov.ruc                      = ruc
+    prov.razon_social             = razon_social
+    prov.nombre_comercial         = nombre_comercial
+    prov.telefono                 = telefono
+    prov.email                    = email
+    prov.persona_contacto         = persona_contacto
+    prov.direccion                = direccion
+    prov.referencia               = referencia
+    prov.estado_sunat             = estado_sunat
+    prov.condicion_sunat          = condicion_sunat
+    prov.tipo_contribuyente       = tipo_contribuyente
+    prov.fecha_inicio_actividades = fecha_inicio_actividades
+    prov.save()
+    return JsonResponse({'ok': True, 'id': prov.pk})
 
 
 @requiere('puede_gestionar_ctrl_maq_log')

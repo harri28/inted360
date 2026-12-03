@@ -1,6 +1,5 @@
 {% extends 'base.html' %}
 {% block title %}Por atender — {{ proyecto.codigo }}{% endblock %}
-{% block nav_req_logistica %}active{% endblock %}
 
 {% block breadcrumb %}
 <li class="breadcrumb-item"><a href="{% url 'logistica:dashboard' proyecto.pk %}">Logística</a></li>
@@ -8,78 +7,73 @@
 {% endblock %}
 
 {% block content %}
-<div class="page-header d-flex justify-content-between align-items-center">
-  <div>
-    <h4 class="mt-1 d-flex align-items-center gap-2">
-      <i class="bi bi-hourglass-split" style="color:#d97706"></i>
-      Requerimientos por atender
-    </h4>
-    <div class="text-muted">Requerimientos atendidos parcialmente, pendientes de completar</div>
-    <div class="submodule-chips mt-2">
-      <a href="{% url 'logistica:requerimientos_log' proyecto.pk %}" class="s-chip">
-        <i class="bi bi-list-ul me-1"></i>Requerimiento de Almacén
-      </a>
-      <a href="{% url 'logistica:por_atender_log' proyecto.pk %}" class="s-chip active">
-        <i class="bi bi-hourglass-split me-1"></i>Por atender
-      </a>
-      <a href="{% url 'logistica:consolidados_log' proyecto.pk %}" class="s-chip">
-        <i class="bi bi-layer-forward me-1"></i>R. Consolidados
-      </a>
-      <a href="{% url 'logistica:anulados_log' proyecto.pk %}" class="s-chip">
-        <i class="bi bi-x-circle me-1"></i>Anulados
-      </a>
-      <a href="{% url 'logistica:historial_log' proyecto.pk %}" class="s-chip">
-        <i class="bi bi-clock-history me-1"></i>Historial
-      </a>
-    </div>
+<div class="page-header">
+  <h4 class="mt-1 d-flex align-items-center gap-2">
+    <i class="bi bi-hourglass-split" style="color:#d97706"></i>
+    Requerimientos por atender
+  </h4>
+  <div class="text-muted">
+    Ítems pendientes de aprobación (cantidad solicitada &gt; cantidad aprobada).
+    Clic en el requerimiento para aprobar los pendientes desde el detalle.
   </div>
+  {% include 'logistica/_req_chips.html' with active='por_atender' %}
 </div>
 
 <div class="card">
   <div class="card-body p-0">
     <table class="table-modern">
-      <thead>
-        <tr>
-          <th>N° REQ</th>
-          <th>Fecha</th>
-          <th>Tipo</th>
-          <th>Solicitante</th>
-          <th>Estado</th>
-          <th style="text-align:center">Ítems</th>
-          <th>Observaciones</th>
-        </tr>
-      </thead>
       <tbody>
-        {% for r in requerimientos %}
-        <tr class="req-row" style="cursor:pointer"
-            onclick="window.location.href='{% url 'logistica:req_revisar_log' proyecto.pk r.pk %}'">
-          <td class="fw-semibold">REQ{{ r.numero }}</td>
-          <td>{{ r.fecha|date:"d/m/Y" }}</td>
-          <td>{{ r.get_tipo_display }}</td>
-          <td>{{ r.solicitante|default:"—" }}</td>
-          <td>
-            <span class="badge rounded-1
-              {% if r.estado == 'EN_REVISION' %}bg-warning text-dark
-              {% elif r.estado == 'ANULADO' %}bg-danger
-              {% elif r.estado == 'APROBADO' %}bg-info
-              {% elif r.estado == 'PARCIAL' %}bg-warning text-dark
-              {% else %}bg-secondary{% endif %}">
-              {{ r.get_estado_display }}
-            </span>
+        {% for grupo in items %}
+        <tr class="req-group" data-group="pen-{{ forloop.counter }}" style="background:#fff7ed">
+          <td colspan="6" style="padding:.55rem .75rem;border-top:1px solid #fed7aa">
+            <div class="d-flex align-items-center gap-2 flex-wrap">
+              <button type="button" class="req-group-toggle btn p-0 me-1"
+                      data-group="pen-{{ forloop.counter }}"
+                      title="Mostrar/ocultar ítems"
+                      style="background:none;border:none;color:#9a3412;line-height:1">
+                <i class="bi bi-chevron-right req-group-arrow" style="font-size:.85rem;transition:transform .15s"></i>
+              </button>
+              <a href="{% url 'logistica:req_revisar_log' proyecto.pk grupo.req.pk %}?from=por_atender"
+                 class="d-flex align-items-center gap-2 flex-wrap text-decoration-none flex-grow-1"
+                 style="color:inherit">
+                <strong style="color:#9a3412">REQ{{ grupo.req.numero }}</strong>
+                <span class="text-muted" style="font-size:.78rem">
+                  {{ grupo.req.solicitante|default:"—" }} · {{ grupo.req.fecha|date:"d/m/Y" }}
+                </span>
+                <span class="badge" style="background:#fed7aa;color:#9a3412;font-size:.66rem;padding:.25em .55em">
+                  {{ grupo.req.get_estado_display }}
+                </span>
+                <span class="ms-auto" style="font-size:.78rem;color:#9a3412;font-weight:600">
+                  {{ grupo.detalles|length }} ítem{{ grupo.detalles|length|pluralize }} pendiente{{ grupo.detalles|length|pluralize }}
+                </span>
+              </a>
+            </div>
           </td>
-          <td style="text-align:center">
-            <span class="badge rounded-pill bg-primary"
-                  style="font-size:.7rem;padding:.25em .6em">{{ r.detalles.count }}</span>
-          </td>
-          <td class="text-muted" style="font-size:.82rem">{{ r.observaciones|default:"—"|truncatechars:60 }}</td>
         </tr>
+        <tr class="req-item req-item-head" data-group="pen-{{ forloop.counter }}" style="display:none;background:#f8fafc">
+          <th style="padding-left:1.75rem;font-size:.72rem;color:#6b7280;text-transform:uppercase;letter-spacing:.05em;font-weight:600">Código</th>
+          <th style="font-size:.72rem;color:#6b7280;text-transform:uppercase;letter-spacing:.05em;font-weight:600">Descripción</th>
+          <th class="text-center" style="font-size:.72rem;color:#6b7280;text-transform:uppercase;letter-spacing:.05em;font-weight:600">Unidad</th>
+          <th class="text-end" style="font-size:.72rem;color:#6b7280;text-transform:uppercase;letter-spacing:.05em;font-weight:600">Solicitada</th>
+          <th class="text-end" style="font-size:.72rem;color:#6b7280;text-transform:uppercase;letter-spacing:.05em;font-weight:600">Aprobada</th>
+          <th class="text-end" style="font-size:.72rem;color:#6b7280;text-transform:uppercase;letter-spacing:.05em;font-weight:600">Pendiente</th>
+        </tr>
+        {% for d in grupo.detalles %}
+        <tr class="req-item" data-group="pen-{{ forloop.parentloop.counter }}" style="background:#fffbf3;display:none">
+          <td style="padding-left:1.75rem"><code>{{ d.insumo.codigo|default:"—" }}</code></td>
+          <td>{{ d.insumo.descripcion|default:d.descripcion|default:"—" }}</td>
+          <td class="text-center text-muted">{{ d.unidad|default:d.insumo.unidad|default:"—" }}</td>
+          <td class="text-end text-muted">{{ d.cantidad_requerida|floatformat:2 }}</td>
+          <td class="text-end">{{ d.cantidad_aprobada|default_if_none:0|floatformat:2 }}</td>
+          <td class="text-end fw-bold" style="color:#c2410c">{{ d.cantidad_pendiente|floatformat:2 }}</td>
+        </tr>
+        {% endfor %}
         {% empty %}
         <tr>
-          <td colspan="7">
-            <div class="empty-state py-5">
-              <i class="bi bi-inbox d-block" style="font-size:2rem;opacity:.2;margin-bottom:.5rem"></i>
-              <p class="text-muted">No hay requerimientos por atender</p>
-            </div>
+          <td colspan="6" class="text-center py-5 text-muted">
+            <i class="bi bi-inbox d-block mb-2" style="font-size:2rem;opacity:.3"></i>
+            <div class="fw-semibold mb-1">Sin ítems pendientes</div>
+            <div style="font-size:.82rem">Todos los requerimientos aprobados están completos.</div>
           </td>
         </tr>
         {% endfor %}
@@ -88,4 +82,19 @@
   </div>
 </div>
 
+<script>
+// Grupos colapsables (ítems ocultos por defecto)
+document.querySelectorAll('.req-group-toggle').forEach(function(btn) {
+  btn.addEventListener('click', function(e) {
+    e.stopPropagation();
+    e.preventDefault();
+    var g = btn.dataset.group;
+    var arrow = btn.querySelector('.req-group-arrow');
+    var items = document.querySelectorAll('.req-item[data-group="' + g + '"]');
+    var ocultos = items.length && items[0].style.display === 'none';
+    items.forEach(function(r){ r.style.display = ocultos ? '' : 'none'; });
+    if (arrow) arrow.style.transform = ocultos ? 'rotate(90deg)' : '';
+  });
+});
+</script>
 {% endblock %}

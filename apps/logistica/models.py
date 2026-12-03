@@ -35,6 +35,33 @@ class Transportista(models.Model):
         return self.razon_social
 
 
+class Proveedor(models.Model):
+    """Catálogo global de proveedores de mercadería."""
+    ruc              = models.CharField('RUC / DNI', max_length=11)
+    razon_social     = models.CharField('Razón Social', max_length=200)
+    nombre_comercial = models.CharField('Nombre Comercial', max_length=200, blank=True)
+    telefono         = models.CharField('Teléfono', max_length=50, blank=True)
+    email            = models.EmailField('E-mail', blank=True)
+    persona_contacto = models.CharField('Persona de Contacto', max_length=150, blank=True)
+    direccion        = models.CharField('Dirección', max_length=300, blank=True)
+    referencia       = models.CharField('Referencia', max_length=300, blank=True)
+    # Datos SUNAT (se autocompletan al consultar; editables si hay que corregir)
+    estado_sunat             = models.CharField('Estado SUNAT', max_length=40, blank=True)
+    condicion_sunat          = models.CharField('Condición SUNAT', max_length=40, blank=True)
+    tipo_contribuyente       = models.CharField('Tipo de Contribuyente', max_length=100, blank=True)
+    fecha_inicio_actividades = models.CharField('Fecha Inicio Actividades', max_length=20, blank=True)
+    activo           = models.BooleanField(default=True)
+    created_at       = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering            = ['razon_social']
+        verbose_name        = 'Proveedor'
+        verbose_name_plural = 'Proveedores'
+
+    def __str__(self):
+        return self.razon_social
+
+
 class GuiaRemision(models.Model):
     proyecto       = models.ForeignKey('proyectos.Proyecto', on_delete=models.CASCADE, related_name='guias')
     numero         = models.CharField('N° Guía', max_length=30)
@@ -57,10 +84,18 @@ class GuiaRemision(models.Model):
         on_delete=models.SET_NULL,
         related_name='guias_remision',
     )
-    # Cotizaciones aprobadas cuyos ítems viajan en esta guía. Una cotización solo
-    # puede estar en una guía activa (no anulada): evita descontar el stock dos veces.
+    # Cotizaciones aprobadas cuyos ítems viajan en esta guía. LEGACY — el flujo
+    # nuevo usa `ocs` (Órdenes de Compra). Se conserva para no romper guías ya
+    # creadas con el flujo anterior.
     cotizaciones   = models.ManyToManyField(
         'almacen.Cotizacion',
+        blank=True,
+        related_name='guias_remision',
+    )
+    # Órdenes de Compra cuyos ítems viajan en esta guía. Una OC solo puede estar
+    # en una guía activa (no anulada): evita descontar el stock dos veces.
+    ocs            = models.ManyToManyField(
+        'logistica.OrdenCompraLog',
         blank=True,
         related_name='guias_remision',
     )
@@ -106,3 +141,63 @@ class DetalleGuia(models.Model):
 
     def __str__(self):
         return self.descripcion
+
+
+# ── Órdenes de Compra (módulo Compras de Logística) ─────────────────────
+
+TIPOS_PAGO_OC = [
+    ('EFECTIVO',      'Efectivo'),
+    ('TRANSFERENCIA', 'Transferencia'),
+    ('CREDITO',       'Crédito'),
+]
+
+
+class OrdenCompraLog(models.Model):
+    """Orden de Compra gestionada desde el módulo Compras de Logística.
+    Independiente de almacen.OrdenCompra (ese modelo pertenece a un flujo
+    legacy)."""
+    proyecto         = models.ForeignKey('proyectos.Proyecto', on_delete=models.CASCADE, related_name='ordenes_compra_log')
+    numero           = models.CharField('N° Orden', max_length=30)
+    proveedor        = models.ForeignKey(Proveedor, null=True, blank=True, on_delete=models.SET_NULL, related_name='ordenes_compra')
+    fecha_entrega    = models.DateField('Fecha de entrega esperada')
+    tipo_pago        = models.CharField('Tipo de pago', max_length=20, choices=TIPOS_PAGO_OC, default='EFECTIVO')
+    numero_factura   = models.CharField('N° de factura', max_length=50, blank=True)
+    costo_envio      = models.DecimalField('Costo de envío', max_digits=12, decimal_places=2, default=Decimal('0'))
+    observaciones    = models.TextField(blank=True)
+    created_by       = models.ForeignKey('auth.User', null=True, blank=True, on_delete=models.SET_NULL, related_name='ordenes_compra_creadas')
+    created_at       = models.DateTimeField(auto_now_add=True)
+    deleted_at       = models.DateTimeField(null=True, blank=True)
+    deleted_by       = models.ForeignKey('auth.User', null=True, blank=True, on_delete=models.SET_NULL, related_name='ordenes_compra_eliminadas')
+
+    class Meta:
+        verbose_name        = 'Orden de Compra'
+        verbose_name_plural = 'Órdenes de Compra'
+        ordering            = ['-created_at']
+        unique_together     = [('proyecto', 'numero')]
+
+    def __str__(self):
+        return self.numero
+
+    def subtotal_items(self):
+        return sum((d.subtotal() for d in self.detalles.all()), Decimal('0'))
+
+    def total(self):
+        return self.subtotal_items() + (self.costo_envio or Decimal('0'))
+
+
+class DetalleOrdenCompraLog(models.Model):
+    orden           = models.ForeignKey(OrdenCompraLog, on_delete=models.CASCADE, related_name='detalles')
+    insumo          = models.ForeignKey('presupuesto.InsumoPresupuesto', null=True, blank=True, on_delete=models.SET_NULL, related_name='en_ordenes_compra')
+    descripcion     = models.CharField(max_length=400)
+    unidad          = models.CharField(max_length=20, blank=True)
+    cantidad        = models.DecimalField(max_digits=12, decimal_places=3, default=Decimal('0'))
+    precio_unitario = models.DecimalField(max_digits=12, decimal_places=4, default=Decimal('0'))
+
+    class Meta:
+        ordering = ['id']
+
+    def subtotal(self):
+        return (self.cantidad or Decimal('0')) * (self.precio_unitario or Decimal('0'))
+
+    def __str__(self):
+        return f'{self.descripcion} x {self.cantidad}'
