@@ -91,7 +91,20 @@ collected-static/
 
 # ── Archivos personales / notas de setup (no versionar) ──────────
 MIGRACION_NUEVO_DISCO.md
+version2.md
 inted.jpg
+
+# ── Documentación solo de desarrollo (no se despliega en el VPS) ──
+# Notas de sesiones de asistentes, bitácoras y planes que no son necesarios
+# para correr el sistema. Se mantienen en disco local, fuera de git.
+CLAUDE.md
+AGENTS.md
+actualizacion.md
+contexto_app.md
+contexto_sesion_2026-08-05.md
+facturacion_ruc_dni_documentacion.md
+APP_MOVIL.md
+mobile/README.md
 # Imágenes sueltas en el raíz (los sprites/estáticos del app viven en static/)
 /*.jpg
 /*.jpeg
